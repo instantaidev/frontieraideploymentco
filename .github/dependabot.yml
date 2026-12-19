@@ -1,0 +1,61 @@
+version: 2
+
+# Weekly, grouped version-update PRs. Security updates (separate, immediate)
+# need "Dependabot security updates" enabled in repo settings -- see
+# docs/sdlc/002-production-hardening/release.md.
+
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kolkata
+    # Let new releases age a few days before proposing them (supply-chain
+    # hygiene against freshly published malicious versions).
+    cooldown:
+      default-days: 5
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(npm)"
+    groups:
+      # Minor/patch bumps land as one PR; majors (e.g. vite 5 -> 7) stay
+      # separate so each can be reviewed on its own.
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kolkata
+    cooldown:
+      default-days: 5
+    commit-message:
+      prefix: "deps(actions)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kolkata
+    cooldown:
+      default-days: 5
+    commit-message:
+      prefix: "deps(docker)"
+    groups:
+      base-images:
+        patterns: ["*"]
+    ignore:
+      # Stay on an LTS Node line; move majors deliberately (CI's setup-node
+      # node-version must change with it).
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
