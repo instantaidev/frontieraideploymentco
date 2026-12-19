@@ -1,0 +1,142 @@
+name: CI
+
+# Build check for pull requests into main. No paths filter on purpose: if this
+# job is made a required status check, a filter would leave PRs that don't
+# touch frontend/ waiting forever for a check that never runs.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      # Pinned copy of the CSP in frontend/security-headers.conf. Changing the
+      # policy means changing both, so any weakening (e.g. 'unsafe-inline')
+      # shows up in review and fails CI if only one side is edited.
+      EXPECTED_CSP: "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26" # same major as the Dockerfile build stage
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      # Runtime (shipped) dependencies only. Dev-tooling advisories (vite /
+      # esbuild dev server) are tracked separately by the frontend owner.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Own cache scope: the deploy workflow never restores layers built here.
+      - name: Build image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: false
+          load: true
+          tags: frontier-ai-frontend:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=ci
+          cache-to: type=gha,scope=ci,mode=max
+
+      - name: Container smoke test
+        run: |
+          set -euo pipefail
+          B=http://localhost:8080
+          docker run -d --name web -p 8080:8080 frontier-ai-frontend:ci
+          trap 'docker logs web; docker rm -f web >/dev/null' EXIT
+          for _ in $(seq 1 20); do curl -fs -o /dev/null "$B/" && break; sleep 1; done
+
+          uid=$(docker exec web id -u)
+          [ "$uid" != "0" ] || { echo "::error::container runs as root"; exit 1; }
+
+          hdr() { grep -i "^$2:" "$1" | head -n1 | cut -d' ' -f2- | tr -d '\r'; }
+
+          # fetch <path> <expected-status> <headers-file> [extra curl args...]
+          fetch() {
+            local path=$1 want=$2 out=$3; shift 3
+            local code
+            code=$(curl -sS -o body.tmp -D "$out" -w '%{http_code}' "$@" "${B}${path}") || true
+            [ "$code" = "$want" ] || { echo "::error::${path} returned ${code}, want ${want}"; exit 1; }
+          }
+
+          # Every security header, exact CSP, no nginx version.
+          check_security_headers() {
+            local f=$1 label=$2 h
+            for h in content-security-policy strict-transport-security x-content-type-options \
+                     x-frame-options referrer-policy permissions-policy cross-origin-opener-policy; do
+              [ -n "$(hdr "$f" "$h")" ] || { echo "::error::${label}: missing header ${h}"; exit 1; }
+            done
+            [ "$(hdr "$f" content-security-policy)" = "$EXPECTED_CSP" ] \
+              || { echo "::error::${label}: CSP differs from EXPECTED_CSP: $(hdr "$f" content-security-policy)"; exit 1; }
+            if hdr "$f" server | grep -q '/'; then
+              echo "::error::${label}: nginx version exposed"; exit 1
+            fi
+          }
+
+          # HTML shell
+          fetch / 200 h-index.txt
+          cp body.tmp index.html
+          check_security_headers h-index.txt "/"
+          [ "$(hdr h-index.txt cache-control)" = "no-cache" ] \
+            || { echo "::error::/ Cache-Control is '$(hdr h-index.txt cache-control)'"; exit 1; }
+
+          # Hashed asset (its own location block: catches add_header inheritance loss)
+          asset=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' index.html | head -n1)
+          [ -n "$asset" ] || { echo "::error::no /assets/index-*.js in index.html"; exit 1; }
+          fetch "$asset" 200 h-asset.txt -H 'Accept-Encoding: gzip'
+          check_security_headers h-asset.txt "$asset"
+          [ "$(hdr h-asset.txt content-encoding)" = "gzip" ] \
+            || { echo "::error::${asset} not served gzipped"; exit 1; }
+          if [ "$(grep -ci '^cache-control:' h-asset.txt)" != "1" ] \
+             || [ "$(hdr h-asset.txt cache-control)" != "public, max-age=31536000, immutable" ]; then
+            echo "::error::${asset} Cache-Control wrong or duplicated"; exit 1
+          fi
+
+          # 404 inside /assets/ (error path of the same location)
+          fetch /assets/ 404 h-404.txt
+          check_security_headers h-404.txt "/assets/ (404)"
+
+          # Build marker
+          fetch /version.txt 200 h-version.txt
+          check_security_headers h-version.txt "/version.txt"
+          [ "$(tr -d '[:space:]' < body.tmp)" = "$GITHUB_SHA" ] \
+            || { echo "::error::/version.txt is '$(cat body.tmp)', want ${GITHUB_SHA}"; exit 1; }
+          [ "$(hdr h-version.txt cache-control)" = "no-cache" ] \
+            || { echo "::error::/version.txt Cache-Control is '$(hdr h-version.txt cache-control)'"; exit 1; }
+
+          # Relative redirect (no host:port leak)
+          fetch /assets 301 h-redirect.txt
+          [ "$(hdr h-redirect.txt location)" = "/assets/" ] \
+            || { echo "::error::/assets redirects to '$(hdr h-redirect.txt location)'"; exit 1; }
+
+          echo "Container OK: uid=${uid}; headers + exact CSP on /, ${asset}, /assets/ 404, /version.txt; version=${GITHUB_SHA}"

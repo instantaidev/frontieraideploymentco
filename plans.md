@@ -26,7 +26,7 @@ IP.
 
 ## Environment (already verified)
 
-- gcloud SDK 584 installed; active account `connect@naturo.fit`; default project
+- gcloud SDK 584 installed; active account `<your-gcloud-account>`; default project
   already set to `frontier-ai-deployment-company`.
 - Auth token is **expired** — the first step must be an interactive
   `gcloud auth login` (run it yourself with `! gcloud auth login`).
