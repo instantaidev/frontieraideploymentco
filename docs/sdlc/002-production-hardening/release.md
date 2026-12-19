@@ -1,9 +1,13 @@
 # 002 — Production hardening: release notes (DevOps)
 
-Track: Ops. Branch: `ops/production-hardening` (from `main` @ 549c015). Nothing
-committed, pushed, deployed, or changed in GCP/GitHub/DNS. Author: devops-engineer,
-2026-12-18. Revised 2026-12-19 in fix round 1 for `security.md` (SecOps) and the SRE
-pre-release review below; see §0. SRE's section at the end is unchanged.
+Track: Ops. Branch: `ops/production-hardening` (from `main` @ 549c015; PR #7 at
+8c6770a). Nothing deployed or changed in GCP/GitHub/DNS by devops. Author:
+devops-engineer, 2026-12-18. Revised 2026-12-19 in fix round 1 for `security.md`
+(SecOps) and the SRE pre-release review below (see §0). Revised again 2026-12-19
+(docs only) with the **pre-merge P0 results** (§0b): real load-balancer resource
+names, the rollback target, IAM findings, and a reordered §6. SRE's section at the
+end is kept as written, with dated `[Update 2026-12-19]` notes where P0 superseded
+an observation.
 
 ## 0. Fix round 1: changes by finding
 
@@ -19,11 +23,83 @@ pre-release review below; see §0. SRE's section at the end is unchanged.
 | SRE: exact rollback command | New step **Record serving revision** runs *before* `gcloud run deploy`. On failure the log prints `update-traffic … --to-revisions=<that revision>=100` filled in, then the `--to-latest` restore command |
 | SRE: build-SHA marker | `Dockerfile` takes `ARG GIT_SHA` (default `dev`) after the build and writes `dist/version.txt`. `nginx.conf` has `location = /version.txt` with security headers, `Cache-Control: no-cache`, `text/plain`. Both workflows pass `build-args: GIT_SHA=${{ github.sha }}`. The deploy smoke test requires `/version.txt` (cache-busted with `?smoke=`) to equal the full commit SHA. That proves the revision even when bundle hashes don't change, as in this release |
 | SRE: §5 runbook | Rewritten: record the target first, the `--to-latest` step after a pinned rollback, and corrected CDN expectations |
-| SRE: §6 | Reordered to SRE's sequence. Added the uptime check + alerts (g), the CDN invalidation (h), the dedicated runtime SA (i), and a pre-merge port-80 forwarding-rule check (P0) |
+| SRE: §6 | Reordered to SRE's sequence. Added the uptime check + alerts (g), the CDN invalidation (h), the dedicated runtime SA (i), and a pre-merge port-80 forwarding-rule check (P0). After P0: the port-80 redirect exists, so the former proposal (j) "create the redirect" was dropped. (i) + (d) moved to run right after the first green deploy, and (k) was added (see §0b) |
 | SecOps §6 review | (a) 0 required reviews, **no bypass actors**, `mktemp`. (d) Strong WIF condition is now the default (repository_id + repository + ref + `event_name=='push'` + exact `job_workflow_ref`), plus a runtime-SA privilege-escalation check. (e) `mktemp`, plus a dry-run check that child/attestation manifests are spared |
 | HSTS | Kept at `max-age=31536000; includeSubDomains`. SRE confirmed only apex + www exist. The ramp option is documented in §4 |
 
 Not changed in this round: P-4 (`githubactions.md` still shows `:latest`; not in the round-1 list), P-2 (frontend owner), S-3/S-6 (accepted or info; HSTS is covered in §4).
+
+## 0b. Pre-merge P0 results (2026-12-19, read-only)
+
+Run by SRE. The orchestrator re-verified the items marked ★. Nothing was changed.
+
+**Rollback target ★**
+- Serving now: `frontier-ai-deployment-frontend-00011-bq7` at **100%**, image tag `:8008283`, which is still in Artifact Registry.
+- Fallbacks: `frontier-ai-deployment-frontend-00010-b5s`, then `frontier-ai-deployment-frontend-00009-8zs`.
+- The deploy workflow's "Record serving revision" step should log `00011-bq7` too. If the smoke test fails, it prints the command below.
+
+```bash
+gcloud run services update-traffic frontier-ai-deployment-frontend --region asia-south1 \
+  --project frontier-ai-deployment-company --to-revisions=frontier-ai-deployment-frontend-00011-bq7=100
+# after a fix has been deployed (traffic is pinned until then):
+gcloud run services update-traffic frontier-ai-deployment-frontend --region asia-south1 \
+  --project frontier-ai-deployment-company --to-latest
+```
+
+**Cloud Run service `frontier-ai-deployment-frontend`**
+- Ingress `all`. `invoker-iam-disabled: true`, so public access works without an `allUsers` invoker binding.
+- min 0 / max 3 instances, 1 vCPU, 256Mi, port 8080, TCP startup probe.
+- **No `serviceAccountName`**, so it runs as the **default compute SA**.
+- The new image is compatible: port 8080, and pid/temp files go to `/tmp`. `gcloud run deploy --image` keeps all of these settings.
+
+**Load balancer and edge (real names; they replace the `plans.md` names used in earlier drafts)**
+
+| Resource | Name | State |
+|---|---|---|
+| Static IP | `frontierdeploy-co-static-ip` | 136.69.95.22 |
+| HTTPS forwarding rule (:443) | `frontierdeploco-frontend` → target proxy `frontierdeployco-lb-target-proxy` → URL map `frontierdeployco-lb` | serving |
+| HTTP forwarding rule (:80) | `frontierdeploco-frontend-forwarding-rule` → `frontierdeploco-frontend-target-proxy` → URL map `frontierdeploco-frontend-redirect` | **exists**, `httpsRedirect` 301, works |
+| Backend service | `frontierdeployco-frontend` → serverless NEG `frontierdeployco-frontend-neg` | n/a |
+| Certificate | `frontierdeployco-cert` | ACTIVE, expires **2027-02-05** (Google-managed, auto-renews) |
+| Cloud Armor | `default-security-policy-for-frontierdeployco-frontend` | throttles at 500 req / 60 s per IP, then 403 |
+| Cloud CDN | on the backend service | enabled, `CACHE_ALL_STATIC`, clientTtl 3600, defaultTtl 3600, **maxTtl 86400** |
+| LB request logging | n/a | **disabled** |
+
+The names are spelled as in GCP (`frontierdeploco-…` vs `frontierdeployco-…` both occur); copy them exactly.
+
+Consequences for this release:
+- The port-80 timeouts SRE saw on 2026-12-18 were the flaky network, not a missing listener. Proposal (j) is dropped.
+- The edge may keep serving the old **uncompressed** `index-C1BaiKg1.js` for **up to 24 h** (maxTtl 86400), not 1 h. Clients see `max-age=3600` from the edge. This is expected; §6(h) invalidation is optional.
+- Cloud Armor: the smoke test makes about 10 requests and uptime checks run every 5 min, both far below the 500/60 s limit. A 403 burst from a single IP is throttling, not an outage.
+- LB logging is off, so there are no per-request LB logs for incident forensics. LB metrics, used by the (g) 5xx alert, still work. Turning logging on (with a sample rate) is a possible follow-up; it is not proposed here.
+
+**IAM ★**
+- **CI SA (`github-actions-ci@…`)** is already minimal: no project-level roles; `roles/run.developer` on this service only; `roles/artifactregistry.writer` on `frontier-ai-deployment-frontend-repo` only; `roles/iam.serviceAccountUser` on the **default compute SA** only.
+- **WIF provider condition** is only `assertion.repository=='instantaidev/frontieraideploymentco'`.
+- **Default compute SA** (the runtime SA) has project-level `roles/logging.logWriter` and **`roles/storage.objectViewer`**, not Editor.
+- Bucket **`frontier-ai-deployment-company-tfstate`** exists in the project.
+- **Escalation path, rated HIGH:** a workflow on **any branch** can mint the CI token and deploy code. That code then runs as the default compute SA, which can **read every object in the project, including Terraform state**. Terraform state often holds secrets and resource details. Fix with §6(i) (dedicated runtime SA with no roles, and remove CI's actAs on the default compute SA) and §6(d) (WIF limited to main/push/build-and-push.yml). Run both **immediately after the first green deploy**.
+- **Question for the user:** does anything still need project-wide `storage.objectViewer` on the default compute SA? Other workloads in this project may run as it (check with the command in §6(i)). If nothing needs it, remove or scope it down. That is a separate approval.
+- **Shared project:** `academy-deployer-dev@…` (the academy app's deployer) has **project-level** `roles/run.developer` and `roles/artifactregistry.writer`. It can therefore modify this site's Cloud Run service and overwrite tags in `frontier-ai-deployment-frontend-repo`. Proposed in §6(k): scope it to the academy resources (the academy app's owner decides). Long term: separate projects per app.
+
+**Project context**
+- The project also hosts `academy-web-dev`, `academy-api-dev`, a second LB and WIF pool `github-dev`.
+- A project-scoped budget (§6(f)) therefore includes academy spend.
+- `billingbudgets.googleapis.com` is **disabled**. Enabling it, and creating the budget, needs Billing Account Costs Manager.
+
+**Monitoring**
+- There are no uptime checks, no alert policies and no log-based metrics today. §6(g) proposes them; ideally do it before or right after the merge.
+
+### Post-merge watch checklist (person with a fresh `gcloud auth login`)
+1. Before merging, confirm the serving revision is still `00011-bq7`: `gcloud run services describe frontier-ai-deployment-frontend --region asia-south1 --project frontier-ai-deployment-company --format='value(status.traffic[0].revisionName,status.traffic[0].percent)'`.
+2. Merge, then `gh run watch` the "Build, Push and Deploy" run. Expect:
+   - "Record serving revision" logs `Currently serving: frontier-ai-deployment-frontend-00011-bq7`.
+   - Smoke test logs `OK https://…run.app: version <sha7>…` and `OK https://frontierdeploy.co: version <sha7>…`.
+   - The job is green in a few minutes (previous runs took about 1m20s; the smoke test adds a little).
+3. If the smoke test fails, run the rollback command printed in the log, which should match the one above. After the fix ships, run `--to-latest`.
+4. Run the §5 verification commands: `/version.txt` = merge SHA, headers on apex **and** www, `/assets` → `Location: /assets/`, `http://` → 301. Expect the asset to be identity with `max-age=3600` and an `age` header for up to 24 h.
+5. In a browser with the cache disabled: no `Refused to …` CSP errors, and the contact form still shows "sent".
+6. Record the run duration and the time from merge to the first green smoke line. Then schedule §6(i) + (d) right away.
 
 ## 1. What changes
 
@@ -103,38 +179,38 @@ All test containers were stopped and removed.
 
 ## 3. How to deploy
 
-1. Pre-merge checks (§6, P0): fresh `gcloud auth login` in the terminal that will watch the run; record the serving revision; confirm the port-80 forwarding rule.
+1. Pre-merge checks: **done on 2026-12-19** (§0b). Rollback target is `00011-bq7`; the port-80 redirect exists. Still needed: a fresh `gcloud auth login` in the terminal that will watch the run, and a re-check that `00011-bq7` is still serving just before merge.
 2. Approval gate: the user approves commit + PR. If an HTTPS push of `.github/workflows/*` is rejected, run `gh auth refresh -h github.com -s workflow`.
 3. The PR runs `ci.yml` (its first real run). It must be green.
 4. Merge. `build-and-push.yml` records the serving revision, builds `:<sha7>` with `GIT_SHA`, deploys, and smoke-tests. Watch with `gh run watch`.
-5. Run SRE's checklist (S6 below), using the corrected expectations in §5.
+5. Follow the post-merge watch checklist (§0b), using the corrected expectations in §5. SRE's S6 checklist below is equivalent.
 
-No GCP change is required for this release. The port is unchanged (8080), and the CI SA's permissions are unchanged: pulling the pushed image is covered by `artifactregistry.writer`, and `run services describe` by its existing Cloud Run role.
+No GCP change is required for this release. The port is unchanged (8080), and every Cloud Run setting in §0b is kept by `gcloud run deploy --image`. The CI SA's permissions are unchanged: pulling the pushed image is covered by `artifactregistry.writer` on the repo, and `run services describe` by `run.developer` on the service. Both were confirmed in P0.
 
 ## 4. Rollout notes: what changes for users
 
 - **HSTS** (`max-age=31536000; includeSubDomains`) is sticky for a year in every browser that receives it, for apex **and all subdomains**. A rollback does not undo it. SRE confirmed on 2026-12-18 that DNS has only apex + www (both HTTPS), with no MX, wildcard or other common names. **Rule for the future:** any new subdomain must be HTTPS from day one. That includes GoDaddy forwarding/parking or a vendor CNAME.
   - **Ramp option (not taken):** ship `max-age=300`, then `86400` after a clean day, then `31536000` after a clean week. Each step is a one-line change in `security-headers.conf`. Decision: keep 1 year, given the DNS inventory. Revisit if a subdomain is planned. `preload` is still off.
 - **CSP / X-Frame-Options**: third-party scripts, fonts, embeds and framing are blocked. Verified fine for the current page. Future additions must update `security-headers.conf` **and** `EXPECTED_CSP` in `ci.yml`.
-- **Caching**: `index.html` and `/version.txt` revalidate on every load. Origin assets are `immutable` for 1 year, **but Cloud CDN currently rewrites that to `max-age=3600` at the edge** (SRE S1/S3). This is not a regression.
-- **Compression at the edge**: Cloud CDN holds an **uncompressed** cached copy of `index-C1BaiKg1.js` (157,039 B). The bundle hash is unchanged in this release, so the edge keeps serving that identity copy until the entry expires or is invalidated. Then it refetches the gzip variant from the new origin. The optional invalidation is §6(h).
+- **Caching**: `index.html` and `/version.txt` revalidate on every load. Origin assets are `immutable` for 1 year, **but Cloud CDN (`CACHE_ALL_STATIC`, clientTtl 3600, defaultTtl 3600, maxTtl 86400) sends clients `max-age=3600`** and may keep its own copy for up to 24 h (§0b). This is not a regression.
+- **Compression at the edge**: Cloud CDN holds an **uncompressed** cached copy of `index-C1BaiKg1.js` (157,039 B). The bundle hash is unchanged in this release, so the edge can keep serving that identity copy for **up to 24 h** (maxTtl) until the entry expires or is invalidated. Then it refetches the gzip variant from the new origin. The optional invalidation is §6(h).
 - **Image**: nginx 1.27 → 1.30 (unprivileged), Node 22 → 26 for the build only; the bundle output is byte-identical.
 
 ## 5. Rollback
 
-**Before merging:** in an authenticated terminal, record the rollback target. The workflow also records it (step "Record serving revision") and prints the filled-in command if the smoke test fails.
+**Rollback target recorded in P0 (2026-12-19):** `frontier-ai-deployment-frontend-00011-bq7` at 100% (image `:8008283`, still in AR). Fallbacks are `00010-b5s` and `00009-8zs`. Re-check just before merging. The workflow also records it (step "Record serving revision") and prints the filled-in command if the smoke test fails.
 
 ```bash
 gcloud auth login
-export PROJECT_ID=frontier-ai-deployment-company REGION=asia-south1 SERVICE=frontier-ai-deployment-frontend   # SRE confirmed CLOUD_RUN_SERVICE
+export PROJECT_ID=frontier-ai-deployment-company REGION=asia-south1 SERVICE=frontier-ai-deployment-frontend
 gcloud run services describe $SERVICE --region $REGION --project $PROJECT_ID \
-  --format='value(status.traffic[0].revisionName,status.traffic[0].percent)'
+  --format='value(status.traffic[0].revisionName,status.traffic[0].percent)'   # expect frontier-ai-deployment-frontend-00011-bq7  100
 ```
 
 **Roll back** (takes effect in about 15–30 s; no rebuild):
 ```bash
 gcloud run services update-traffic $SERVICE --region $REGION --project $PROJECT_ID \
-  --to-revisions=<recorded-revision>=100
+  --to-revisions=frontier-ai-deployment-frontend-00011-bq7=100
 ```
 Console alternative: Cloud Run → service → Revisions → Manage traffic.
 
@@ -158,18 +234,18 @@ done     # expect 200, cache-control: no-cache, all 7 security headers, no `age`
 curl -sI https://frontierdeploy.co/assets | grep -i '^location'          # location: /assets/
 curl -sI -H 'Accept-Encoding: gzip' https://frontierdeploy.co/assets/index-C1BaiKg1.js \
   | grep -iE '^(HTTP|cache-control|content-encoding|content-length|age)'
-#   EXPECTED right after deploy: 200, cache-control "max-age=3600,public,immutable" (edge-rewritten),
-#   NO content-encoding, content-length 157039, an `age` header: the stale edge copy. NOT a failure.
+#   EXPECTED for up to 24 h after deploy (CDN maxTtl 86400): 200, cache-control "max-age=3600,public,immutable"
+#   (edge-rewritten), NO content-encoding, content-length 157039, an `age` header: the stale edge copy. NOT a failure.
 #   gzip appears only after that entry expires or §6(h) invalidation is approved and run.
 curl -s -o /dev/null -w '%{http_code}\n' https://frontierdeploy.co/assets/nope.js      # 404
-curl -sI http://frontierdeploy.co/ | head -3       # expect 301 -> https (see §6 P0 if it times out)
+curl -sI http://frontierdeploy.co/ | head -3       # expect 301 -> https (redirect rule exists per §0b; a timeout here is the local network)
 gh run list --workflow build-and-push.yml --limit 3
 ```
 Then open a browser with the cache disabled: no `Refused to …` CSP errors, and the contact form still shows "sent".
 
 ## 6. Proposed actions requiring approval (NOT executed)
 
-Each needs its own user approval (CLAUDE.md gate 2). They are listed **in SRE's recommended execution order**; the letters are stable IDs. Every `gcloud` item needs `gcloud auth login` first, because the token on this machine is expired. GitHub items use `gh` as the repo owner. Temp files use `mktemp`.
+Each needs its own user approval (CLAUDE.md gate 2). They are listed **in execution order**: SRE's sequence, updated after the P0 IAM findings (§0b). The letters are stable IDs. Every `gcloud` item needs `gcloud auth login` first; GitHub items use `gh` as the repo owner. Temp files use `mktemp`. Resource names are the real ones from §0b.
 
 ```bash
 export PROJECT_ID=frontier-ai-deployment-company
@@ -179,31 +255,51 @@ export GH_REPO=instantaidev/frontieraideploymentco
 export SERVICE=frontier-ai-deployment-frontend
 export AR_REPO=frontier-ai-deployment-frontend-repo
 export SA_EMAIL=github-actions-ci@$PROJECT_ID.iam.gserviceaccount.com
+export DEFAULT_COMPUTE_SA=$PROJECT_NUMBER-compute@developer.gserviceaccount.com
+# Load balancer (real names, §0b)
+export URL_MAP=frontierdeployco-lb BACKEND=frontierdeployco-frontend NEG=frontierdeployco-frontend-neg
 ```
 
-| Order | ID | Action | When | gcloud login |
+| Order | ID | Action | When | Priority |
 |---|---|---|---|---|
-| 1 | (f) | Billing budget + alerts | any time, pre-merge OK | yes |
-| 2 | (b) | Dependabot alerts, security updates, secret scanning | any time, pre-merge OK. Don't merge Dependabot PRs until step 5 is done | no |
-| 2b | (g) | Uptime checks + alert policies | ideally pre-merge | yes |
-| P0 | (P0) | Read-only pre-merge checks: port-80 forwarding rule, serving revision, CDN config | before merge | yes |
-| 3 | n/a | **Merge → deploy → §5 verification** | n/a | yes (to watch and roll back) |
-| 3b | (h) | CDN invalidation of `/assets/*` (optional) | after deploy is green | yes |
-| 4 | (a) | Ruleset on `main` | after merge **and** after `Build and audit` has reported on a PR | no |
-| 5 | (d) | WIF strong condition + CI SA / runtime SA audit | after the first green hardened deploy | yes |
-| 5b | (i) | Dedicated runtime SA | after (d)'s audit, if the runtime SA is the default compute SA | yes |
-| 6 | (c) | Ingress `internal-and-cloud-load-balancing` | after (d), on a quiet day | yes |
-| 7 | (e) | AR cleanup policy + delete `:latest` | last, a few days after deploy | yes |
-| (if P0 finds it missing) | (j) | Create the HTTP→HTTPS redirect forwarding rule | ASAP, independent of this release | yes |
+| done | (P0) | Read-only pre-merge checks | **done 2026-12-19** (§0b) | n/a |
+| 1 | (f) | Billing budget + alerts | any time, pre-merge OK | medium |
+| 2 | (b) | Dependabot alerts, security updates, secret scanning | any time, pre-merge OK. Don't merge Dependabot PRs until (a) is in place | medium |
+| 2b | (g) | Uptime checks + alert policies (none exist today) | ideally pre-merge | medium |
+| 3 | n/a | **Merge → deploy → §0b watch checklist** | n/a | n/a |
+| 4 | **(i)** | Dedicated runtime SA (no roles) + remove CI's actAs on the default compute SA | **immediately after the first green deploy** | **HIGH** (§0b escalation path) |
+| 4 | **(d)** | WIF condition: repo id + main + push + build-and-push.yml | **immediately after the first green deploy** (same session as (i)) | **HIGH** |
+| 5 | (a) | Ruleset on `main` | after `Build and audit` has reported on a PR | medium |
+| 6 | (k) | Scope down `academy-deployer-dev` (academy owner decides) | when the academy owner agrees | medium |
+| 7 | (c) | Ingress `internal-and-cloud-load-balancing` | after (d), on a quiet day | low |
+| 8 | (e) | AR cleanup policy + delete `:latest` | last, a few days after deploy | low |
+| optional | (h) | CDN invalidation of `/assets/*` | after a green deploy, if 24 h of stale identity asset is unwanted | low |
+
+The former proposal (j), "create the HTTP→HTTPS redirect", is **dropped**: P0 found the redirect exists and works (§0b).
+
+### (P0) Pre-merge checks: done (re-run commands, read-only)
+Results are in §0b. To re-check later:
+```bash
+gcloud compute forwarding-rules list --global --project $PROJECT_ID --format='table(name,IPAddress,portRange,target.basename())'
+gcloud compute url-maps describe frontierdeploco-frontend-redirect --global --project $PROJECT_ID --format='yaml(defaultUrlRedirect)'
+gcloud run services describe $SERVICE --region $REGION --project $PROJECT_ID \
+  --format='value(status.traffic[0].revisionName,status.traffic[0].percent)'
+gcloud compute backend-services describe $BACKEND --global --project $PROJECT_ID --format='yaml(enableCDN,cdnPolicy,securityPolicy,logConfig)'
+gcloud compute ssl-certificates describe frontierdeployco-cert --global --project $PROJECT_ID --format='value(managed.status,expireTime)'
+```
 
 ### (f) Billing budget with alerts (needs Billing Account Costs Manager)
-Expected cost is about $18–25/month for the LB, with Cloud Run and AR near $0. Budget: 40 in the billing account's currency. Alerts at 50/90/100% actual and 100% forecast. A budget alerts only; it does not cap spend.
+Costs:
+- **This site:** about $18–25/month for the LB; Cloud Run and AR are near $0.
+- **Academy app:** the project also hosts it (`academy-web-dev`, `academy-api-dev`, a second LB), so a **project-scoped budget includes academy spend**.
+
+Proposed: 60 in the billing account's currency for the whole project, with alerts at 50/90/100% actual and 100% forecast. Adjust the amount once academy's run-rate is known. For a site-only view, filter by label later (`--filter-labels`) once resources are labelled. A budget alerts only; it does not cap spend. `billingbudgets.googleapis.com` is currently **disabled**; enabling it is part of this item.
 ```bash
 gcloud services enable billingbudgets.googleapis.com --project $PROJECT_ID
 BILLING_ACCOUNT=$(gcloud billing projects describe $PROJECT_ID --format='value(billingAccountName)' | sed 's#billingAccounts/##')
 gcloud billing accounts describe $BILLING_ACCOUNT --format='value(currencyCode)'   # use this currency below
 gcloud billing budgets create --billing-account=$BILLING_ACCOUNT \
-  --display-name="frontierdeploy.co monthly" --budget-amount=40USD \
+  --display-name="frontier-ai-deployment-company monthly (site + academy)" --budget-amount=60USD \
   --filter-projects=projects/$PROJECT_ID --calendar-period=month \
   --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 \
   --threshold-rule=percent=1.0 --threshold-rule=percent=1.0,basis=forecasted-spend
@@ -223,7 +319,13 @@ EOF
 Every merged Dependabot PR that touches `frontend/` deploys to prod. Hold them until (a) is in place.
 
 ### (g) Uptime checks + alerting (Cloud Monitoring)
-The checks are HTTPS GET `/` on apex and www, every 5 min, 10 s timeout, from 3 regions. They expect `id="root"` in the body and validate SSL. **Never point them at run.app** (that breaks after (c)). Flags are from current gcloud docs; confirm with `gcloud monitoring uptime create --help` before running.
+Today there are no uptime checks, alert policies or log-based metrics (§0b). The checks:
+- HTTPS GET `/` on apex and www, every 5 min, 10 s timeout, from 3 regions.
+- Expect `id="root"` in the body, and validate SSL. The cert `frontierdeployco-cert` expires 2027-02-05 and auto-renews; the expiry alert catches a failed renewal.
+- **Never target run.app** (it breaks after (c)).
+- At 3 regions every 5 min, the checks stay far below the Cloud Armor throttle of 500 req / 60 s per IP.
+
+Confirm the flags with `gcloud monitoring uptime create --help` before running.
 ```bash
 for host in frontierdeploy.co www.frontierdeploy.co; do
   gcloud monitoring uptime create "frontierdeploy-${host%%.*}" --project $PROJECT_ID \
@@ -235,11 +337,10 @@ for host in frontierdeploy.co www.frontierdeploy.co; do
 done
 gcloud monitoring uptime list-configs --project $PROJECT_ID --format='table(name,displayName)'   # note the check IDs
 
-# Email notification channel
 CHANNEL=$(gcloud beta monitoring channels create --project $PROJECT_ID --type=email \
   --display-name="frontierdeploy ops" --channel-labels=email_address=<alert-email> --format='value(name)')
 ```
-Alert policies. One file per policy, created with `gcloud monitoring policies create --policy-from-file=$f --project $PROJECT_ID`; use `gcloud alpha monitoring policies create` if your SDK lacks the GA command. Replace `<CHECK_ID>` and `$CHANNEL`:
+Alert policies. One file per policy, created with `gcloud monitoring policies create --policy-from-file=$f --project $PROJECT_ID`; use `gcloud alpha monitoring policies create` if the SDK lacks the GA command. Replace `<CHECK_ID>` and `$CHANNEL`:
 ```bash
 f=$(mktemp); cat > "$f" <<EOF
 { "displayName": "frontierdeploy uptime failing (apex)", "combiner": "OR",
@@ -253,38 +354,79 @@ f=$(mktemp); cat > "$f" <<EOF
 EOF
 gcloud monitoring policies create --policy-from-file="$f" --project $PROJECT_ID; rm -f "$f"
 ```
-The same pattern applies to the rest:
+The same pattern applies to the other policies:
 - **www uptime:** the same file with the www check id.
 - **Cert expiry < 14 days:** `metric.type="monitoring.googleapis.com/uptime_check/time_until_ssl_cert_expires"`, `ALIGN_NEXT_OLDER` 1200s, `COMPARISON_LT`, `thresholdValue: 14`, `duration: "0s"`.
-- **LB 5xx > 1% over 10 min:** numerator filter `metric.type="loadbalancing.googleapis.com/https/request_count" AND resource.type="https_lb_rule" AND metric.label.response_code_class=500`, and `denominatorFilter` the same without the class. Both aggregations use `ALIGN_RATE` 60s with `REDUCE_SUM`. `COMPARISON_GT 0.01`, `duration: "600s"`.
+- **LB 5xx > 1% over 10 min:** numerator filter `metric.type="loadbalancing.googleapis.com/https/request_count" AND resource.type="https_lb_rule" AND resource.label.url_map_name="frontierdeployco-lb" AND metric.label.response_code_class=500`, and `denominatorFilter` the same without the class. Both aggregations use `ALIGN_RATE` 60s with `REDUCE_SUM`. `COMPARISON_GT 0.01`, `duration: "600s"`. These LB metrics exist even though LB request logging is disabled. The `url_map_name` filter keeps the academy LB out.
 - **nginx `[emerg]`:** a `conditionMatchedLog` with filter `resource.type="cloud_run_revision" AND resource.labels.service_name="frontier-ai-deployment-frontend" AND textPayload:"[emerg]"`, plus `"alertStrategy": {"notificationRateLimit": {"period": "300s"}}`.
 
-Verify with `gcloud monitoring policies list --project $PROJECT_ID --format='table(displayName,enabled)'`. Uptime checks are free at this volume.
+Verify with `gcloud monitoring policies list --project $PROJECT_ID --format='table(displayName,enabled)'`.
 
-### (P0) Pre-merge checks (read-only)
+### (i) Dedicated runtime SA (no roles) + remove CI's actAs on the default compute SA: **HIGH**, right after the first green deploy
+Why (§0b): the service runs as the default compute SA. That SA has project-level `roles/storage.objectViewer`, which covers every bucket, including `frontier-ai-deployment-company-tfstate`. The CI SA has `iam.serviceAccountUser` on it. With today's WIF condition, a workflow on any branch can deploy code that reads all of that.
+
+The site makes no GCP API calls. Stdout logging and the image pull (done by the Cloud Run service agent) need no roles on the runtime SA.
 ```bash
-# HTTP->HTTPS redirect rule (plans.md step 5). SRE saw :80 time out on 2026-12-18 (maybe the flaky network).
-gcloud compute forwarding-rules list --global --project $PROJECT_ID \
-  --format='table(name,IPAddress,portRange,target.basename())'
-#   expect a rule on the LB IP with portRange 80-80 -> frontier-ai-http-proxy; if absent see (j)
-gcloud compute url-maps describe frontier-ai-redirect --global --project $PROJECT_ID --format='yaml(defaultUrlRedirect)'
-# Rollback target (§5) and CDN config (for §4/§6(h) expectations)
-gcloud run services describe $SERVICE --region $REGION --project $PROJECT_ID \
-  --format='value(status.traffic[0].revisionName,status.traffic[0].percent)'
-gcloud compute backend-services describe frontier-ai-backend --global --project $PROJECT_ID \
-  --format='yaml(enableCDN,cdnPolicy)'
+# Read-only first: who else runs as the default compute SA (academy services may), and what it holds
+gcloud run services list --project $PROJECT_ID --format='table(metadata.name, region, spec.template.spec.serviceAccountName)'
+#   blank serviceAccountName = default compute SA
+gcloud projects get-iam-policy $PROJECT_ID --flatten="bindings[].members" \
+  --filter="bindings.members:serviceAccount:$DEFAULT_COMPUTE_SA" --format="table(bindings.role)"
+
+# Change
+gcloud iam service-accounts create frontier-web-runtime --project $PROJECT_ID \
+  --display-name="Cloud Run runtime: frontierdeploy.co (no roles)"
+RUNTIME_SA=frontier-web-runtime@$PROJECT_ID.iam.gserviceaccount.com
+gcloud iam service-accounts add-iam-policy-binding $RUNTIME_SA --project $PROJECT_ID \
+  --member="serviceAccount:$SA_EMAIL" --role=roles/iam.serviceAccountUser
+gcloud run services update $SERVICE --region $REGION --project $PROJECT_ID --service-account $RUNTIME_SA
+#   ^ creates a new revision with the same image; run the §5 checks (version.txt, headers). Later CI deploys keep this SA.
+gcloud iam service-accounts remove-iam-policy-binding $DEFAULT_COMPUTE_SA --project $PROJECT_ID \
+  --member="serviceAccount:$SA_EMAIL" --role=roles/iam.serviceAccountUser
 ```
+Rollback:
+1. Re-add the binding on `$DEFAULT_COMPUTE_SA`.
+2. Run `gcloud run services update … --service-account $DEFAULT_COMPUTE_SA`, or shift traffic back to the previous revision.
 
-### (h) Cloud CDN invalidation of `/assets/*` (optional, after a green deploy)
-This makes the edge refetch the gzip variant now, instead of waiting for the cached identity copy to expire. It is harmless (hashed names); the only cost is a burst of origin fetches.
+**Question for the user (separate approval):** does any workload still need project-wide `roles/storage.objectViewer` on the default compute SA? Check the `run services list` output above, and any VMs or functions. If nothing does, remove it or narrow it to specific buckets. Either way, the Terraform state bucket should be readable only by whoever runs Terraform.
+
+### (d) WIF: strong provider condition (default): **HIGH**, same session as (i)
+The current condition is only `assertion.repository=='instantaidev/frontieraideploymentco'` (★ §0b), so **any branch, PR-head workflow or workflow file** in the repo can mint the deploy token. The new condition allows only `build-and-push.yml`, on a push to `main`, in this exact repository (by immutable id).
 ```bash
-gcloud compute url-maps invalidate-cdn-cache frontier-ai-urlmap --path "/assets/*" --global --async --project $PROJECT_ID
-gcloud compute operations list --global --project $PROJECT_ID --filter="operationType~invalidateCache" --limit 3
-curl -sI -H 'Accept-Encoding: gzip' https://frontierdeploy.co/assets/index-C1BaiKg1.js | grep -iE '^(content-encoding|age)'   # gzip, no/low age
+# Read-only lookups
+REPO_ID=$(gh api repos/$GH_REPO --jq .id)          # immutable numeric id; survives renames, prevents name re-use
+echo "$REPO_ID"
+gcloud iam workload-identity-pools providers describe github-provider \
+  --location=global --workload-identity-pool=github-pool --project $PROJECT_ID \
+  --format="yaml(attributeCondition, attributeMapping)"        # save the old condition for rollback
+#   (the academy app's pool `github-dev` is separate and untouched)
+
+# Change
+gcloud iam workload-identity-pools providers update-oidc github-provider \
+  --location=global --workload-identity-pool=github-pool --project $PROJECT_ID \
+  --attribute-condition="assertion.repository_id=='${REPO_ID}' && assertion.repository=='${GH_REPO}' && assertion.ref=='refs/heads/main' && assertion.event_name=='push' && assertion.job_workflow_ref=='${GH_REPO}/.github/workflows/build-and-push.yml@refs/heads/main'"
+```
+Effects:
+- `ci.yml` never needs GCP, so it is unaffected.
+- `workflow_dispatch`, PR runs, other branches and other workflow files will be refused.
+- Test with `gh run rerun <id>` of the **latest** main run only (a rerun keeps `event_name=push`). Confirm the auth step passes.
+- Roll back with `update-oidc` and the saved condition.
+
+Audit (read-only). Re-run after (i) and (d); expected results are as in §0b, with actAs moved to `frontier-web-runtime`:
+```bash
+gcloud projects get-iam-policy $PROJECT_ID --flatten="bindings[].members" \
+  --filter="bindings.members:serviceAccount:$SA_EMAIL" --format="table(bindings.role)"        # expect none
+gcloud artifacts repositories get-iam-policy $AR_REPO --location $REGION --project $PROJECT_ID  # CI SA: artifactregistry.writer
+gcloud run services get-iam-policy $SERVICE --region $REGION --project $PROJECT_ID             # CI SA: run.developer
+gcloud iam service-accounts get-iam-policy $SA_EMAIL --project $PROJECT_ID                     # only the WIF principalSet
+for sa in $DEFAULT_COMPUTE_SA frontier-web-runtime@$PROJECT_ID.iam.gserviceaccount.com; do
+  echo "== who can actAs $sa"; gcloud iam service-accounts get-iam-policy $sa --project $PROJECT_ID --format=json \
+    | jq '.bindings[]? | select(.role=="roles/iam.serviceAccountUser" or .role=="roles/iam.serviceAccountTokenCreator")'
+done
 ```
 
 ### (a) Ruleset on `main`: PR + green `Build and audit`, for everyone (GitHub)
-`required_approving_review_count: 0` and **no `bypass_actors`**: every change, including the admin's, must go through a PR with a green `Build and audit` check. Raise the review count once there is a second maintainer. Apply it only after `Build and audit` has reported on a PR, and confirm the context name in that PR's Checks tab. `15368` is the GitHub Actions app id.
+`required_approving_review_count: 0` and **no `bypass_actors`**: every change, including the admin's, must go through a PR with a green `Build and audit` check. Raise the review count once there is a second maintainer. Apply only after `Build and audit` has reported on a PR (PR #7 runs it), and confirm the context name in that PR's Checks tab. `15368` is the GitHub Actions app id.
 ```bash
 f=$(mktemp)
 cat > "$f" <<'EOF'
@@ -314,72 +456,28 @@ gh api repos/$GH_REPO/rulesets --jq '.[] | {id,name,enforcement}'
 ```
 Emergency escape hatch (needs its own approval): `gh api -X PUT repos/$GH_REPO/rulesets/<id> -f enforcement=disabled`.
 
-### (d) WIF: strong provider condition (default) + IAM audit
-The current condition (`assertion.repository==…`) lets **any branch, PR or workflow** in the repo mint the deploy SA token. Proposed default: only `build-and-push.yml`, on a push to `main`, in this exact repository (by immutable id).
+### (k) Scope down the academy deployer (owner of the academy app decides)
+`academy-deployer-dev@…` holds **project-level** `roles/run.developer` and `roles/artifactregistry.writer` (§0b). It can therefore update or redeploy `frontier-ai-deployment-frontend` and overwrite tags in `frontier-ai-deployment-frontend-repo`; a compromised academy pipeline could deface this site. Proposal: grant both roles on the academy's own service(s) and repository only, then remove the project-level bindings. The exact academy resource names must come from the academy owner.
 ```bash
-# Read-only lookups
-REPO_ID=$(gh api repos/$GH_REPO --jq .id)          # immutable numeric id; survives renames, prevents name re-use
-echo "$REPO_ID"
-gcloud iam workload-identity-pools providers describe github-provider \
-  --location=global --workload-identity-pool=github-pool --project $PROJECT_ID \
-  --format="yaml(attributeCondition, attributeMapping)"        # save the old condition for rollback
-
-# Change
-gcloud iam workload-identity-pools providers update-oidc github-provider \
-  --location=global --workload-identity-pool=github-pool --project $PROJECT_ID \
-  --attribute-condition="assertion.repository_id=='${REPO_ID}' && assertion.repository=='${GH_REPO}' && assertion.ref=='refs/heads/main' && assertion.event_name=='push' && assertion.job_workflow_ref=='${GH_REPO}/.github/workflows/build-and-push.yml@refs/heads/main'"
-```
-Effects:
-- `ci.yml` never needs GCP, so it is unaffected.
-- `workflow_dispatch`, PR runs, other branches and any other workflow file will be refused.
-- Test: `gh run rerun <id>` of the **latest** main run only. A rerun keeps `event_name=push`; rerunning an older run would redeploy an older SHA. Confirm the auth step passes.
-- Roll back by running `update-oidc` again with the saved condition.
-
-Audit the CI SA, and the **privilege-escalation path through the runtime SA**:
-```bash
+ACADEMY_SA=$(gcloud iam service-accounts list --project $PROJECT_ID --filter="email~^academy-deployer-dev@" --format='value(email)')
 gcloud projects get-iam-policy $PROJECT_ID --flatten="bindings[].members" \
-  --filter="bindings.members:serviceAccount:$SA_EMAIL" --format="table(bindings.role, bindings.condition.title)"
-gcloud artifacts repositories get-iam-policy $AR_REPO --location $REGION --project $PROJECT_ID
-gcloud run services get-iam-policy $SERVICE --region $REGION --project $PROJECT_ID
-gcloud iam service-accounts get-iam-policy $SA_EMAIL --project $PROJECT_ID     # only the WIF principalSet should be here
-
-# Runtime SA: which identity the site runs as, what it can do, and who can actAs it
-RUNTIME_SA=$(gcloud run services describe $SERVICE --region $REGION --project $PROJECT_ID \
-  --format='value(spec.template.spec.serviceAccountName)')
-RUNTIME_SA=${RUNTIME_SA:-$PROJECT_NUMBER-compute@developer.gserviceaccount.com}; echo "runtime SA: $RUNTIME_SA"
-gcloud projects get-iam-policy $PROJECT_ID --flatten="bindings[].members" \
-  --filter="bindings.members:serviceAccount:$RUNTIME_SA" --format="table(bindings.role)"
-gcloud iam service-accounts get-iam-policy "$RUNTIME_SA" --project $PROJECT_ID --format=json \
-  | jq '.bindings[]? | select(.role=="roles/iam.serviceAccountUser" or .role=="roles/iam.serviceAccountTokenCreator")'
-gcloud projects get-iam-policy $PROJECT_ID --flatten="bindings[].members" \
-  --filter="bindings.members:serviceAccount:$SA_EMAIL AND (bindings.role:roles/iam.serviceAccountUser OR bindings.role:roles/iam.serviceAccountTokenCreator)" \
-  --format="table(bindings.role)"
+  --filter="bindings.members:serviceAccount:$ACADEMY_SA" --format="table(bindings.role)"     # read-only
+# Example (names are placeholders, to be confirmed by the academy owner):
+#   gcloud run services add-iam-policy-binding academy-web-dev --region <region> --member=serviceAccount:$ACADEMY_SA --role=roles/run.developer
+#   gcloud run services add-iam-policy-binding academy-api-dev --region <region> --member=serviceAccount:$ACADEMY_SA --role=roles/run.developer
+#   gcloud artifacts repositories add-iam-policy-binding <academy-repo> --location <region> --member=serviceAccount:$ACADEMY_SA --role=roles/artifactregistry.writer
+#   gcloud projects remove-iam-policy-binding $PROJECT_ID --member=serviceAccount:$ACADEMY_SA --role=roles/run.developer
+#   gcloud projects remove-iam-policy-binding $PROJECT_ID --member=serviceAccount:$ACADEMY_SA --role=roles/artifactregistry.writer
 ```
-**Escalation exists** if the runtime SA holds broad roles (`roles/editor`, `roles/owner`, or any admin role; the default compute SA usually has Editor) **and** the CI SA can act as it (SA-level `iam.serviceAccountUser`, or that role at project level). A deploy can then run arbitrary code as Editor. The fix is (i). Expected minimum for the CI SA:
-- `roles/artifactregistry.writer` on the repo.
-- `roles/run.developer` on the service.
-- `roles/iam.serviceAccountUser` on the runtime SA only.
-
-### (i) Dedicated runtime SA with no roles
-The site makes no GCP API calls. Stdout logging and pulling the image (done by the Cloud Run service agent) need no roles on the runtime SA.
-```bash
-gcloud iam service-accounts create frontier-web-runtime --project $PROJECT_ID \
-  --display-name="Cloud Run runtime: frontierdeploy.co (no roles)"
-RUNTIME_SA=frontier-web-runtime@$PROJECT_ID.iam.gserviceaccount.com
-gcloud iam service-accounts add-iam-policy-binding $RUNTIME_SA --project $PROJECT_ID \
-  --member="serviceAccount:$SA_EMAIL" --role=roles/iam.serviceAccountUser
-gcloud run services update $SERVICE --region $REGION --project $PROJECT_ID --service-account $RUNTIME_SA
-#   ^ creates a new revision with the same image; verify with the §5 checks. Later CI deploys keep this SA.
-# Then remove CI's actAs on the default compute SA (only if granted there, per the (d) audit):
-gcloud iam service-accounts remove-iam-policy-binding $PROJECT_NUMBER-compute@developer.gserviceaccount.com \
-  --project $PROJECT_ID --member="serviceAccount:$SA_EMAIL" --role=roles/iam.serviceAccountUser
-```
-Rollback: `gcloud run services update … --service-account $PROJECT_NUMBER-compute@developer.gserviceaccount.com`, or shift traffic to the previous revision.
+Long term: separate GCP projects for the marketing site and the academy app, which also gives clean budgets.
 
 ### (c) Ingress: only via the load balancer
-This is compatible with the global external ALB and its serverless NEG. `--allow-unauthenticated` must stay. The run.app URL will return 404 publicly. The smoke test then skips run.app automatically, and uptime checks (g) must not target it. The setting persists across CI deploys. Task 001's backend should get the same setting.
+This is compatible with the global external ALB (`frontierdeployco-lb` → `frontierdeployco-frontend` → serverless NEG `frontierdeployco-frontend-neg`). Ingress is currently `all`.
+- The service has `invoker-iam-disabled: true`. Keep it, because the LB forwards anonymous users.
+- The run.app URL will return 404 publicly. The smoke test then skips run.app automatically, and uptime checks (g) must not target it.
+- The setting persists across CI deploys. Task 001's backend should get the same setting.
 ```bash
-gcloud compute network-endpoint-groups list --project $PROJECT_ID --format="table(name, region, cloudRun.service)"   # NEG -> $SERVICE
+gcloud compute network-endpoint-groups describe $NEG --region $REGION --project $PROJECT_ID --format='value(cloudRun.service)'   # expect $SERVICE
 gcloud run services describe $SERVICE --region $REGION --project $PROJECT_ID --format=json \
   | jq -r '.metadata.annotations["run.googleapis.com/ingress"] // "all"'
 gcloud run services update $SERVICE --region $REGION --project $PROJECT_ID --ingress internal-and-cloud-load-balancing
@@ -389,11 +487,17 @@ curl -s -o /dev/null -w '%{http_code}\n' "$(gcloud run services describe $SERVIC
 ```
 
 ### (e) Artifact Registry cleanup policy + stale `:latest`
-Keep the 20 newest images, delete untagged versions after 7 days, and delete tagged versions after 90 days. Keep rules win over delete rules. **Run the dry run first.**
+The policy applies to `frontier-ai-deployment-frontend-repo` only, not to academy's repository. **The current rollback image `:8008283` was pushed on 2026-09-18, so it is already older than 90 days.** The policy must keep it explicitly, together with whatever is serving. Keep rules always win over delete rules.
+- `keep-20-most-recent` keeps it today.
+- `keep-rollback-tags` pins it by tag regardless of age or count.
+
+Update `tagPrefixes` when the rollback target changes, e.g. to the SHA of the first hardened deploy once it has been stable for a while.
 ```bash
 f=$(mktemp)
 cat > "$f" <<'EOF'
 [
+  { "name": "keep-rollback-tags", "action": { "type": "Keep" },
+    "condition": { "tagState": "TAGGED", "tagPrefixes": ["8008283"] } },
   { "name": "keep-20-most-recent", "action": { "type": "Keep" },
     "mostRecentVersions": { "packageNamePrefixes": ["frontier-ai-frontend"], "keepCount": 20 } },
   { "name": "delete-untagged-after-7d", "action": { "type": "Delete" },
@@ -405,27 +509,23 @@ EOF
 gcloud artifacts repositories set-cleanup-policies $AR_REPO --location $REGION --project $PROJECT_ID --policy="$f" --dry-run
 gcloud artifacts repositories list-cleanup-policies $AR_REPO --location $REGION --project $PROJECT_ID
 ```
-**Before switching off the dry run:** `build-push-action` pushes an **image index** whose children are the platform manifest and a provenance **attestation manifest**. Those children appear as **untagged** versions. Check the dry-run entries in Cloud Logging (Logs Explorer, `protoPayload.serviceName="artifactregistry.googleapis.com"`, cleanup dry-run entries). Confirm `delete-untagged-after-7d` does **not** select any digest that is a child of a tagged index, especially the serving image. Get the child digests with `gcloud artifacts docker images describe $REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/frontier-ai-frontend:<sha7> --format=json`, or `docker buildx imagetools inspect <image>:<sha7>`. If children would be deleted, drop the untagged rule, or make it apply only to versions older than the keep window, before going live:
+**Before switching off the dry run, check two things in the dry-run audit logs** (Logs Explorer, `protoPayload.serviceName="artifactregistry.googleapis.com"`):
+1. Neither the **serving** image nor `:8008283` (revisions `00011-bq7`, `00010-b5s`, `00009-8zs`) is selected. Map revisions to digests with `gcloud run revisions describe <rev> --region $REGION --project $PROJECT_ID --format='value(spec.containers[0].image,status.imageDigest)'`.
+2. No **child or attestation manifest** of a tagged index is selected by `delete-untagged-after-7d`. List the children with `docker buildx imagetools inspect $REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/frontier-ai-frontend:<tag>`. If any are selected, drop the untagged rule before going live.
+
+Then:
 ```bash
 gcloud artifacts repositories set-cleanup-policies $AR_REPO --location $REGION --project $PROJECT_ID --policy="$f" --no-dry-run
 rm -f "$f"
 gcloud artifacts docker tags delete $REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/frontier-ai-frontend:latest --project $PROJECT_ID   # removes the tag only
 ```
 
-### (j) Create the HTTP→HTTPS redirect (only if P0 shows it is missing)
-These are the commands from `plans.md` step 5, unchanged. They create the redirect URL map, the HTTP proxy, and a forwarding rule for port 80 on the existing IP. Run `forwarding-rules list` first; if a port-80 rule exists, do nothing.
+### (h) Cloud CDN invalidation of `/assets/*` (optional, after a green deploy)
+This makes the edge refetch the gzip variant now, instead of serving the cached identity copy for up to 24 h (maxTtl 86400). It is harmless (hashed names); the only cost is a burst of origin fetches.
 ```bash
-f=$(mktemp); cat > "$f" <<'EOF'
-name: frontier-ai-redirect
-defaultUrlRedirect:
-  httpsRedirect: true
-  redirectResponseCode: MOVED_PERMANENTLY_DEFAULT
-EOF
-gcloud compute url-maps import frontier-ai-redirect --global --source="$f" --project $PROJECT_ID; rm -f "$f"
-gcloud compute target-http-proxies create frontier-ai-http-proxy --url-map=frontier-ai-redirect --project $PROJECT_ID
-gcloud compute forwarding-rules create frontier-ai-http-fr --global --project $PROJECT_ID \
-  --target-http-proxy=frontier-ai-http-proxy --address=frontier-ai-ip --ports=80
-curl -sI http://frontierdeploy.co/ | head -3     # 301 -> https
+gcloud compute url-maps invalidate-cdn-cache frontierdeployco-lb --path "/assets/*" --global --async --project $PROJECT_ID
+gcloud compute operations list --global --project $PROJECT_ID --filter="operationType~invalidateCache" --limit 3
+curl -sI -H 'Accept-Encoding: gzip' https://frontierdeploy.co/assets/index-C1BaiKg1.js | grep -iE '^(content-encoding|age)'   # gzip, no/low age
 ```
 
 ## 7. Deferred / follow-ups
@@ -437,6 +537,9 @@ curl -sI http://frontierdeploy.co/ | head -3     # 301 -> https
 - **Brotli**, a **CSP `report-to`** endpoint, **HSTS preload**, an **image vulnerability scan** in CI (secops), and an optional **CORP `same-origin`** (S-6).
 - **CLAUDE.md "Known facts"** is outdated (README ports, PR check). For the user or orchestrator to update.
 - **nginx Dependabot bumps**: prefer even (stable) minors.
+- **User question (from P0)**: does the default compute SA still need project-wide `roles/storage.objectViewer`? It can read the Terraform state bucket. See §6(i).
+- **Shared project**: the academy app (`academy-web-dev`, `academy-api-dev`, a second LB, WIF pool `github-dev`) lives in the same project. §6(k) scopes its deployer down. Long term, use separate projects, which also gives a clean per-app budget.
+- **LB request logging** is disabled on `frontierdeployco-frontend`. Consider enabling it with a low sample rate for incident forensics (a separate approval; not proposed here).
 
 ## SRE review (pre-release)
 
@@ -454,7 +557,7 @@ Only read-only commands were run: `curl`, `dig`, `nc`, `gh variable list`, `gh r
 | Live asset | `curl -sI -H 'Accept-Encoding: gzip' …/assets/index-C1BaiKg1.js` | `200`, `content-length: 157039` (identity, not gzip), **`age: 17943`**, `cache-control: max-age=3600,public,immutable`, no `vary`. This is an edge (Cloud CDN) cache hit, and the edge rewrites the origin's max-age to 3600 |
 | www | `curl -sI https://www.frontierdeploy.co/` | `200`, same etag as apex (cert covers www) |
 | `/assets` redirect | `curl -sI https://frontierdeploy.co/assets` | `location: http://frontierdeploy.co:8080/assets/`, which confirms the leak this change fixes |
-| **HTTP :80** | `curl -sI http://frontierdeploy.co/` and `http://www…`, host and container, ~15 attempts; `nc -vz 136.69.95.22 80` | **Timed out every time**, while port 80 to example.com/google.com worked. Port 443 was intermittent (one `nc` to 443 also timed out), so this is not conclusive. The HTTP→HTTPS forwarding rule from plans.md step 5 **may not exist**. Confirm with `gcloud compute forwarding-rules list --global` |
+| **HTTP :80** | `curl -sI http://frontierdeploy.co/` and `http://www…`, host and container, ~15 attempts; `nc -vz 136.69.95.22 80` | **Timed out every time**, while port 80 to example.com/google.com worked. Port 443 was intermittent (one `nc` to 443 also timed out), so this is not conclusive. The HTTP→HTTPS forwarding rule from plans.md step 5 **may not exist**. Confirm with `gcloud compute forwarding-rules list --global` **[Update 2026-12-19, P0 §0b]** The :80 forwarding rule `frontierdeploco-frontend-forwarding-rule` → url-map `frontierdeploco-frontend-redirect` (301 → https) **exists and works**; the timeouts were the flaky network. |
 | DNS | `dig` on apex, www, mail, email, webmail, smtp, ftp, blog, app, api, staging, dev, shop, status, docs, cpanel, autodiscover, a random name; MX, CAA | Only apex (A `136.69.95.22`) and `www` (CNAME → apex) exist. No MX, no wildcard, no CAA. NS is GoDaddy (`ns5x.domaincontrol.com`) |
 
 ### S2. Deploy smoke test (`build-and-push.yml` → "Smoke test"): will it pass on the first deploy?
@@ -477,10 +580,10 @@ Only read-only commands were run: `curl`, `dig`, `nc`, `gh variable list`, `gh r
 
 | Item | Assessment |
 |---|---|
-| HSTS `max-age=31536000; includeSubDomains` | **Safe today.** DNS has only apex + www, both served over HTTPS by the LB, with no MX, no wildcard, and no other common names (S1). Risk is in the future: any later HTTP-only subdomain (GoDaddy forwarding/parking, a vendor CNAME) would be unreachable for a year for anyone who visited the apex. **Sticky and not reversible by rollback** (see S4). Optional, conservative: ship `max-age=86400` first and raise to 1y after a week clean. Not a blocker. If port 80 really has no listener (S1), HSTS is a net improvement: returning visitors never try `http://` |
+| HSTS `max-age=31536000; includeSubDomains` | **Safe today.** DNS has only apex + www, both served over HTTPS by the LB, with no MX, no wildcard, and no other common names (S1). Risk is in the future: any later HTTP-only subdomain (GoDaddy forwarding/parking, a vendor CNAME) would be unreachable for a year for anyone who visited the apex. **Sticky and not reversible by rollback** (see S4). Optional, conservative: ship `max-age=86400` first and raise to 1y after a week clean. Not a blocker. If port 80 really has no listener (S1), HSTS is a net improvement: returning visitors never try `http://` **[Update 2026-12-19, P0 §0b]** Port 80 does have a listener (301 → https). |
 | `index.html` `no-cache` vs CDN | HTML is not edge-cached today and stays that way. Browsers: the current index has no `Cache-Control`, only `Last-Modified` from 3 months ago, so some returning visitors heuristically hold the **old** HTML (no CSP) for days. That is harmless because the asset names are unchanged. Test with the browser cache disabled |
-| Asset `Cache-Control` at the edge | The edge rewrites `max-age` to **3600** (observed), consistent with Cloud CDN `CACHE_ALL_STATIC` and the default client TTL. The origin's 1-year `immutable` **will not reach clients** until the CDN policy changes. Not a regression; just don't treat it as a failed check. Confirm with `gcloud compute backend-services describe frontier-ai-backend --global --format='yaml(enableCDN,cdnPolicy)'` |
-| gzip via LB | Works at the origin (§2). **At the edge, `index-C1BaiKg1.js` keeps being served from the existing identity cache entry (157,039 B, `age` up to the CDN max TTL)** until that entry expires or is invalidated. §5's "expect gzip" check will therefore show identity right after deploy. That is a false alarm, not a defect. Optional, needs approval: `gcloud compute url-maps invalidate-cdn-cache frontier-ai-urlmap --path "/assets/*" --global --async` |
+| Asset `Cache-Control` at the edge | The edge rewrites `max-age` to **3600** (observed), consistent with Cloud CDN `CACHE_ALL_STATIC` and the default client TTL. The origin's 1-year `immutable` **will not reach clients** until the CDN policy changes. Not a regression; just don't treat it as a failed check. Confirm with `gcloud compute backend-services describe frontierdeployco-frontend --global --format='yaml(enableCDN,cdnPolicy)'` **[Update 2026-12-19, P0 §0b]** Confirmed: CDN `CACHE_ALL_STATIC`, clientTtl 3600, defaultTtl 3600, **maxTtl 86400**, so the edge may hold an object for up to 24 h. Backend service is `frontierdeployco-frontend` (name corrected above). |
+| gzip via LB | Works at the origin (§2). **At the edge, `index-C1BaiKg1.js` keeps being served from the existing identity cache entry (157,039 B, `age` up to the CDN max TTL)** until that entry expires or is invalidated. §5's "expect gzip" check will therefore show identity right after deploy. That is a false alarm, not a defect. Optional, needs approval: `gcloud compute url-maps invalidate-cdn-cache frontierdeployco-lb --path "/assets/*" --global --async` |
 | Non-root nginx on Cloud Run | Low risk. The unprivileged image keeps pid/temp files in `/tmp`, which is writable (in-memory) on Cloud Run gen1 and gen2. It listens on 8080, which matches the default port and TCP startup probe, so no service flags change. Verified locally with `nginx -t` and uid 101 (§2). If the revision fails to start, `gcloud run deploy` fails **before** traffic moves and prod stays on the old revision. That is the safe failure mode |
 | nginx 1.27→1.30, node 22→26 | Node is build-only, and the output is byte-identical (same hashes). nginx: stable branch, config tested. Low risk |
 | CSP / XFO | Browser-verified with 0 violations (§2). Low risk for the current page |
@@ -512,6 +615,8 @@ Console alternative, no CLI auth: Cloud Run → service → Revisions → Manage
 
 ### S5. Ordering of the §6 actions
 
+**[Update 2026-12-19, P0 §0b]** Superseded by the execution-order table in §6. After the IAM findings, (i) dedicated runtime SA and (d) WIF tightening run **immediately after the first green deploy**, ahead of (a). (k) was added. (j) was dropped.
+
 | Order | Action | When | Why |
 |---|---|---|---|
 | 1 | (f) budget | Any time, can go before merge | Zero user impact |
@@ -539,7 +644,7 @@ curl -sI https://frontierdeploy.co/assets/index-C1BaiKg1.js | grep -iE '^(HTTP|c
 #   expect: 200, cache-control max-age=3600,public,immutable (edge-capped). content-encoding gzip only after
 #   the stale edge entry expires or is invalidated (see S3); identity + age header right after deploy is EXPECTED
 curl -s -o /dev/null -w '%{http_code}\n' https://frontierdeploy.co/assets/nope.js   # 404
-curl -sI http://frontierdeploy.co/ | head -3                             # expect 301 -> https; if timeout, see S1 (port 80)
+curl -sI http://frontierdeploy.co/ | head -3                             # expect 301 -> https (rule exists per §0b; a timeout is the local network)
 ```
 Then a browser with the cache disabled: the page renders, there are no `Refused to …` CSP console errors, and the contact form still shows "sent". Record the run duration and the time from merge to the first green smoke line.
 
@@ -553,7 +658,7 @@ Then a browser with the cache disabled: the page renders, there are no `Refused 
   - Log-based: `resource.type="cloud_run_revision" AND resource.labels.service_name="frontier-ai-deployment-frontend" AND textPayload:"[emerg]"` (nginx failed to start or load config).
 - **SLOs** for a static marketing site: availability 99.5% over 28 days (LB non-5xx / total), and `/` latency p95 < 800 ms at the LB. Lighthouse budget: LCP < 2.5 s, CLS < 0.1, total JS ≤ 60 KB gz (currently 50 KB).
 - **Cost:** keep min-instances 0 and max-instances 3 (cold start for nginx is sub-second). Budget per (f).
-- **Separate follow-up:** confirm and, if missing, create the port-80 redirect forwarding rule (plans.md step 5).
+- **Separate follow-up:** confirm and, if missing, create the port-80 redirect forwarding rule (plans.md step 5). **[Update 2026-12-19, P0 §0b]** Done: the rule exists and works; no action needed.
 
 ### S7. Verdict: **READY WITH CONDITIONS**
 

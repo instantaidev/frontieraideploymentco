@@ -145,6 +145,12 @@ the default compute SA (which usually has project Editor) and the CI SA has `act
 the CI SA can effectively run code as Editor. That is a privilege-escalation path. The
 proposed dedicated runtime SA with no roles is the right fix. Owner: devops-engineer
 (execute), secops (re-review the audit output).
+*[Update 2026-12-19, pre-merge P0, see release.md §0b; added by devops.]* In this project
+the default compute SA does **not** have Editor. It has project-level `roles/logging.logWriter`
+and `roles/storage.objectViewer`, and the CI SA has `iam.serviceAccountUser` on it. The
+escalation path is still real: code deployed from any branch can read every object in the
+project, including the `frontier-ai-deployment-company-tfstate` Terraform state bucket.
+DevOps rates it HIGH. release.md §6 now runs (i) and (d) immediately after the first green deploy.
 
 **(e) AR cleanup — Low.** Keep rules take precedence over delete rules, keep-20 protects
 the serving and rollback images, and the dry run comes first. All correct. One thing to
