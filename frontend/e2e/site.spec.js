@@ -52,6 +52,17 @@ test.describe('axe (WCAG 2.2 AA rule set)', () => {
       expect(await axe(page)).toEqual([])
     })
   }
+
+  test.describe('with the consent banner open (task 005)', () => {
+    test.use({ consent: null })
+    for (const path of ['/', '/cookies']) {
+      test(`${path} has 0 violations`, async ({ page }) => {
+        await page.goto(path)
+        await expect(page.getByRole('region', { name: 'Analytics cookies' })).toBeVisible()
+        expect(await axe(page)).toEqual([])
+      })
+    }
+  })
 })
 
 test.describe('AC-8 /privacy', () => {
@@ -143,13 +154,24 @@ test.describe('legal pages /terms and /cookies', () => {
     })
   }
 
-  test('legal pages set no cookies or web storage', async ({ page, context }) => {
-    for (const path of ['/', '/terms', '/cookies', '/privacy']) {
-      await page.goto(path)
-      const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length])
-      expect(storage).toEqual([0, 0])
-    }
-    expect(await context.cookies()).toEqual([])
+  test.describe('before and after a consent choice (task 005)', () => {
+    test.use({ consent: null })
+
+    test('no cookies or web storage before a choice; Decline stores only the consent record', async ({ page, context }) => {
+      for (const path of ['/', '/terms', '/cookies', '/privacy']) {
+        await page.goto(path)
+        const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length])
+        expect(storage).toEqual([0, 0])
+      }
+      expect(await context.cookies()).toEqual([])
+      await page.getByRole('region', { name: 'Analytics cookies' }).getByRole('button', { name: 'Decline' }).click()
+      for (const path of ['/', '/terms', '/cookies', '/privacy']) {
+        await page.goto(path)
+        const keys = await page.evaluate(() => [Object.keys(localStorage), sessionStorage.length])
+        expect(keys).toEqual([['fadc-consent-v1'], 0])
+      }
+      expect(await context.cookies()).toEqual([])
+    })
   })
 })
 

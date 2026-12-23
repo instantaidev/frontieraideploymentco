@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { company, industries, osLayers, services } from '../data/site.js'
+import { itemId, track } from '../lib/analytics.js'
 
 const menus = [
   {
@@ -52,11 +53,21 @@ function Nav() {
     }
   }, [open])
 
-  const toggle = (key) => setOpen((current) => (current === key ? null : key))
+  const toggle = (key) => {
+    if (open !== key) track('nav_menu_open', { menu: key })
+    setOpen((current) => (current === key ? null : key))
+  }
+
+  const pick = (menu, href) => {
+    track('nav_menu_click', { menu, item_id: itemId(href) })
+    setOpen(null)
+  }
+
+  const navClick = (href) => () => track('nav_click', { item_id: itemId(href) })
 
   return (
     <header className="site-nav" ref={navRef}>
-      <a className="nav-brand" href="#top">
+      <a className="nav-brand" href="#top" onClick={navClick('#top')}>
         <img
           className="nav-brand-mark"
           src="/logo-mark.svg"
@@ -86,7 +97,11 @@ function Nav() {
               }
             >
               {menu.items.map((item) => (
-                <a key={item.id} href={`#${item.id}`} onClick={() => setOpen(null)}>
+                <a
+                  key={item.id}
+                  href={`#${item.id}`}
+                  onClick={() => pick(menu.key, `#${item.id}`)}
+                >
                   {item.title}
                 </a>
               ))}
@@ -94,7 +109,7 @@ function Nav() {
                 <a
                   className="nav-dropdown-all"
                   href={menu.allLink.href}
-                  onClick={() => setOpen(null)}
+                  onClick={() => pick(menu.key, menu.allLink.href)}
                 >
                   {menu.allLink.label}
                 </a>
@@ -104,10 +119,20 @@ function Nav() {
         </div>
       ))}
 
-      <a className="nav-link" href="#model">How we work</a>
-      <a className="nav-link" href="#about">About</a>
-      <a className="nav-link" href="#contact">Contact</a>
-      <a className="btn btn-primary" href="#contact">
+      <a className="nav-link" href="#model" onClick={navClick('#model')}>
+        How we work
+      </a>
+      <a className="nav-link" href="#about" onClick={navClick('#about')}>
+        About
+      </a>
+      <a className="nav-link" href="#contact" onClick={navClick('#contact')}>
+        Contact
+      </a>
+      <a
+        className="btn btn-primary"
+        href="#contact"
+        onClick={() => track('cta_click', { cta_id: 'book_call', location: 'nav' })}
+      >
         {company.ctaLabel}
       </a>
     </header>

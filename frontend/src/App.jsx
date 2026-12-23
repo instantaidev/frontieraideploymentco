@@ -10,12 +10,18 @@ import Contact from './components/Contact.jsx'
 import CtaBand from './components/CtaBand.jsx'
 import Footer from './components/Footer.jsx'
 import { scrollToHash } from './lib/scrollToHash.js'
+import { observeSectionViews } from './lib/analytics.js'
+
+// section_view is sent once per page for these sections (task 005).
+const TRACKED_SECTIONS = ['services', 'products', 'os', 'model', 'about', 'contact']
 
 function App() {
   // Land on the section named in the URL fragment (B-1, R-1).
   useEffect(() => {
     scrollToHash()
   }, [])
+
+  useEffect(() => observeSectionViews(TRACKED_SECTIONS), [])
 
   return (
     <>

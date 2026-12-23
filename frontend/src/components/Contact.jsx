@@ -11,9 +11,28 @@ import {
   validateEnquiry,
   validateField,
 } from '../lib/enquiry.js'
+import { track } from '../lib/analytics.js'
 import EmailText from './EmailText.jsx'
 
 const EMPTY = { name: '', email: '', company: '', workflow: '', website: '' }
+
+// Analytics (task 005): only the form id, field NAMES and an error kind are
+// ever sent; never a field value.
+const FORM_ID = 'contact'
+const ERROR_KIND = {
+  rateLimited: 'rate_limited',
+  serverError: 'server',
+  generic: 'server',
+  unreachable: 'network',
+  timeout: 'timeout',
+  offline: 'offline',
+}
+const trackFieldErrors = (fieldErrors, source) =>
+  track('form_validation_error', {
+    form_id: FORM_ID,
+    source,
+    fields: FIELD_ORDER.filter((k) => fieldErrors[k]).join(','),
+  })
 
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
 
@@ -80,6 +99,7 @@ function Contact() {
   const inFlightRef = useRef(false)
   const attemptRef = useRef(0)
   const mountedRef = useRef(false)
+  const startedRef = useRef(false)
   const fieldRefs = {
     name: useRef(null),
     email: useRef(null),
@@ -123,6 +143,15 @@ function Contact() {
     }
   }
 
+  // form_start once per page, on the first focus in one of the four fields. If the
+  // visitor has not consented yet nothing is sent and a later focus retries.
+  const onFocus = (event) => {
+    if (!(event.target.name in fieldRefs)) return // a field, not the button or link
+    if (!startedRef.current && track('form_start', { form_id: FORM_ID })) {
+      startedRef.current = true
+    }
+  }
+
   const onSubmit = async (event) => {
     event.preventDefault()
     // Synchronous in-flight guard: double clicks and repeated Enter send
@@ -138,6 +167,7 @@ function Contact() {
     if (Object.keys(clientErrors).length > 0) {
       setErrors(clientErrors)
       focusFirst(clientErrors, attempt)
+      trackFieldErrors(clientErrors, 'client')
       return
     }
 
@@ -160,11 +190,17 @@ function Contact() {
       setValues(EMPTY)
       setErrors({})
       setSuccess(true)
+      track('form_submit_success', { form_id: FORM_ID })
     } else if (outcome.kind === 'fields') {
       setErrors(outcome.fieldErrors)
       focusFirst(outcome.fieldErrors, attempt)
+      trackFieldErrors(outcome.fieldErrors, 'server')
     } else {
       setAlert({ key: outcome.alert, attempt })
+      track('form_submit_error', {
+        form_id: FORM_ID,
+        error_kind: ERROR_KIND[outcome.alert] || 'server',
+      })
     }
   }
 
@@ -214,11 +250,21 @@ function Contact() {
             <div className="contact-details">
               <div className="contact-detail">
                 <p className="contact-detail-label">Email</p>
-                <a href={`mailto:${company.email}`}>{company.email}</a>
+                <a
+                  href={`mailto:${company.email}`}
+                  onClick={() => track('contact_click', { method: 'email', location: 'contact' })}
+                >
+                  {company.email}
+                </a>
               </div>
               <div className="contact-detail">
                 <p className="contact-detail-label">Web</p>
-                <a href={company.siteUrl}>{company.site}</a>
+                <a
+                  href={company.siteUrl}
+                  onClick={() => track('contact_click', { method: 'web', location: 'contact' })}
+                >
+                  {company.site}
+                </a>
               </div>
             </div>
           </div>
@@ -228,6 +274,7 @@ function Contact() {
             noValidate
             aria-labelledby="contact-title"
             onSubmit={onSubmit}
+            onFocus={onFocus}
           >
             <div className="field">
               <label htmlFor="c-name">{labels.name.label}</label>
@@ -325,7 +372,12 @@ function Contact() {
 
             <p className="contact-privacy" id="c-privacy">
               {notice.before}
-              <a href="/privacy" target="_blank" rel="noopener">
+              <a
+                href="/privacy"
+                target="_blank"
+                rel="noopener"
+                onClick={() => track('legal_click', { item_id: 'privacy', location: 'contact_form' })}
+              >
                 {notice.link}
                 <span className="visually-hidden">{notice.newTab}</span>
               </a>

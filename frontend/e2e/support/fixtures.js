@@ -52,7 +52,62 @@ export async function dbRows(email) {
   }
 }
 
+// Analytics (task 005). The production build has GA4 on (default ID), so:
+// - every test gets a stored consent choice before any page script runs
+//   (default 'denied', so the banner does not cover the page); a test or
+//   describe can `test.use({ consent: null })` to see the first-visit banner,
+//   or 'granted' to start with analytics on;
+// - every request to a Google analytics host is answered locally with a stub
+//   (CI never talks to Google) and recorded in `googleRequests`.
+export const CONSENT_KEY = 'fadc-consent-v1'
+export const GA_ID = 'G-36V46EBNZ9'
+const GOOGLE_HOST_RE = /(^|\.)(googletagmanager\.com|google-analytics\.com|analytics\.google\.com)$/
+export const isGoogleAnalyticsUrl = (url) => GOOGLE_HOST_RE.test(new URL(url).hostname)
+
 export const test = base.extend({
+  consent: ['denied', { option: true }],
+  seedConsent: [
+    async ({ context, consent }, use) => {
+      if (consent) {
+        await context.addInitScript(
+          ([key, value]) => {
+            try {
+              if (!localStorage.getItem(key)) {
+                localStorage.setItem(key, JSON.stringify({ value, ts: new Date().toISOString() }))
+              }
+            } catch {
+              // opaque origins (about:blank) have no storage
+            }
+          },
+          [CONSENT_KEY, consent],
+        )
+      }
+      await use(consent)
+    },
+    { auto: true },
+  ],
+  googleRequests: [
+    async ({ context }, use) => {
+      const seen = []
+      await context.route(
+        (url) => GOOGLE_HOST_RE.test(url.hostname),
+        (route) => {
+          const url = route.request().url()
+          seen.push(url)
+          if (new URL(url).pathname === '/gtag/js') {
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/javascript',
+              body: '/* gtag.js stub (e2e) */ window.__gtagStubLoaded = true\n',
+            })
+          }
+          return route.fulfill({ status: 204, body: '' })
+        },
+      )
+      await use(seen)
+    },
+    { auto: true },
+  ],
   // Per test: a distinct client IP (rate-limit key = 2nd-from-right XFF, as
   // behind the Google ALB). Only /api requests are touched; nothing is added
   // to third-party requests. (Origin mapping is done by the harness.)

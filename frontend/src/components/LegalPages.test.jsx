@@ -35,8 +35,18 @@ const pages = [
     name: 'Cookie Policy',
     Page: CookiePolicy,
     meta: cookiePolicy,
-    h2s: ['In short', 'What cookies are', 'The contact form', 'What your browser may store anyway', 'If this changes', 'Contact'],
-    placeholders: [ENTITY, '[privacy contact'],
+    h2s: [
+      'In short',
+      'What cookies are',
+      'Cookies and storage we use',
+      'Google Analytics',
+      'Your choice, and how to change it',
+      'The contact form',
+      'What your browser may store anyway',
+      'If this changes',
+      'Contact',
+    ],
+    placeholders: [ENTITY, '[privacy contact', '[renewal period for the consent choice', "[Google's role and transfer safeguards"],
   },
 ]
 
@@ -72,12 +82,31 @@ describe.each(pages)('$name', ({ name, Page, meta, h2s, placeholders }) => {
   })
 })
 
-describe('Cookie Policy states the site sets no cookies or tracking', () => {
-  it('says so explicitly', () => {
+describe('Cookie Policy describes the consent-gated Google Analytics cookies (task 005)', () => {
+  it('lists _ga, _ga_<container-id> (2 years), the consent record, provider, purpose and withdrawal', () => {
     render(<CookiePolicy />)
     const text = document.body.textContent
-    expect(text).toContain('This site sets no cookies.')
-    expect(text).toContain('no analytics, advertising or social-media tracking')
+    expect(text).not.toContain('This site sets no cookies.')
+    expect(text).toContain('This site uses cookies only for Google Analytics, and only if you accept them.')
+    expect(text).toMatch(/_ga \(analytics cookie, only with your consent\)[^]*provider: Google[^]*Expires after 2 years\./)
+    expect(text).toMatch(/_ga_<container-id> \(analytics cookie, only with your consent; on this site _ga_36V46EBNZ9\)[^]*Expires after 2 years\./)
+    expect(text).toContain('fadc-consent-v1 (local storage, strictly necessary)')
+    expect(text).toContain('aggregate usage statistics')
+    expect(text).toContain('"Cookie settings" at the bottom of every page')
+    expect(text).toContain('browser settings')
+    expect(text).toContain('no advertising or social-media tracking')
+  })
+})
+
+describe('Privacy Policy names Google Analytics as a consent-only processor (task 005)', () => {
+  it('lists Google Analytics with consent, IP truncation and no form contents', () => {
+    render(<PrivacyPolicy />)
+    const text = document.body.textContent
+    expect(text).not.toContain('The site sets no advertising or analytics cookies.')
+    expect(text).toContain('Google Analytics, operated by Google — only if you accept analytics cookies')
+    expect(text).toContain('IP addresses are truncated (anonymised), no contact-form contents are sent')
+    expect(text).toContain('[Lawful basis for analytics — consent; counsel to confirm.]')
+    expect(text).toContain('You can withdraw your consent to analytics cookies at any time')
   })
 })
 
