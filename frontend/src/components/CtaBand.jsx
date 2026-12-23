@@ -1,4 +1,5 @@
 import { company } from '../data/site.js'
+import { track } from '../lib/analytics.js'
 
 function CtaBand() {
   return (
@@ -9,10 +10,18 @@ function CtaBand() {
           <span>We will run it in production.</span>
         </h2>
         <div className="button-row">
-          <a className="btn btn-secondary" href={`mailto:${company.email}`}>
+          <a
+            className="btn btn-secondary"
+            href={`mailto:${company.email}`}
+            onClick={() => track('contact_click', { method: 'email', location: 'cta_band' })}
+          >
             {company.email}
           </a>
-          <a className="btn btn-primary" href="#contact">
+          <a
+            className="btn btn-primary"
+            href="#contact"
+            onClick={() => track('cta_click', { cta_id: 'book_call', location: 'cta_band' })}
+          >
             {company.ctaLabel}
           </a>
         </div>

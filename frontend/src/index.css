@@ -1343,3 +1343,118 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   .footer-col + .footer-col,
   .footer-col:nth-child(odd) { padding: 20px 0 24px; }
 }
+
+/* ── analytics consent banner (task 005) ─────────────────────────────────
+   Small fixed panel, not a wall. While it is open, ConsentBanner sets
+   --consent-banner-space on <html> (its height plus the gaps): the page gets
+   that much bottom padding and scroll-padding, so the end of the page (the
+   footer, the contact form's submit button) can always be scrolled clear
+   of it and keyboard focus is never scrolled underneath it (WCAG 2.4.11). */
+html { scroll-padding-bottom: var(--consent-banner-space, 0px); }
+body { padding-bottom: var(--consent-banner-space, 0px); }
+
+.consent-banner {
+  position: fixed;
+  z-index: 40; /* above the sticky nav (30) */
+  left: 0;
+  right: 0;
+  bottom: var(--panel-gutter);
+  width: calc(100% - 2 * var(--panel-gutter));
+  max-width: var(--content-max);
+  max-height: calc(100vh - 2 * var(--panel-gutter));
+  max-height: calc(100dvh - 2 * var(--panel-gutter));
+  overflow-y: auto;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--color-charcoal);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+}
+.consent-banner:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+.consent-text { flex: 1 1 auto; min-width: 0; }
+
+.consent-heading {
+  margin: 0 0 2px;
+  font-family: var(--font-heading);
+  font-weight: var(--font-heading-weight);
+  font-size: 17px;
+  line-height: 1.3;
+  color: var(--color-text-strong);
+}
+
+.consent-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--color-text-muted);
+}
+.consent-banner .consent-body a {
+  color: var(--color-text-strong);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.consent-banner .consent-body a:hover { color: var(--color-accent); }
+.consent-current { color: var(--color-text-strong); }
+
+.consent-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: var(--space-3);
+}
+
+/* Accept and Decline look identical: equal prominence. */
+.consent-btn {
+  min-height: 44px;
+  min-width: 120px;
+  border-color: var(--color-accent);
+  color: #ffffff;
+  white-space: nowrap;
+}
+.consent-btn:hover { background: var(--color-accent); color: var(--color-black); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .consent-banner { animation: consent-in 200ms ease-out; }
+  .consent-btn { transition: background-color 120ms ease, color 120ms ease; }
+}
+@keyframes consent-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (forced-colors: active) {
+  .consent-banner { border: 1px solid CanvasText; }
+  .consent-btn { border: 1px solid ButtonText; }
+}
+
+@media (max-width: 720px) {
+  .consent-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: 12px;
+  }
+  .consent-heading { font-size: 16px; }
+  .consent-body { font-size: 13px; line-height: 19px; }
+  .consent-actions > .consent-btn { flex: 1 1 0; min-width: 0; }
+}
+
+/* "Cookie settings" in the footer Legal column: a button styled like the
+   footer links around it. */
+.site-footer .footer-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.policy-settings { margin-top: var(--space-1); }

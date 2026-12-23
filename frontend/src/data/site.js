@@ -328,3 +328,25 @@ export const cookiePolicy = {
   status: 'draft', // 'draft' | 'approved'
   updated: '23 December 2026',
 }
+
+// Google Analytics 4 (task 005). The measurement ID is a public value (it is
+// in every page that loads gtag.js), not a secret. VITE_GA_MEASUREMENT_ID
+// overrides it at build time; set it to an empty string to build without
+// analytics. lib/analytics.js loads nothing until the visitor accepts.
+export const analytics = {
+  measurementId: 'G-36V46EBNZ9',
+}
+
+// Consent banner and the "Cookie settings" control (footer Legal column and
+// /cookies). Both buttons get the same styling (equal prominence).
+export const consentCopy = {
+  heading: 'Analytics cookies',
+  body: 'With your permission we use Google Analytics cookies to count visits and see which pages are used. Nothing is set or sent to Google unless you accept.',
+  policyLink: 'Cookie Policy',
+  accept: 'Accept analytics',
+  decline: 'Decline',
+  settings: 'Cookie settings',
+  // Shown when the banner is reopened from "Cookie settings".
+  currentGranted: 'Analytics is currently on.',
+  currentDenied: 'Analytics is currently off.',
+}
