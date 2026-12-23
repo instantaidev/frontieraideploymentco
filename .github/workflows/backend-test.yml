@@ -62,7 +62,10 @@ jobs:
           supabase --version
           supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
           supabase db reset
-          supabase db lint --level error --fail-on error
+          # Lint only our schema: the default also covers Supabase's own
+          # `extensions` schema, whose pg_net grant helper fails to resolve
+          # when pg_net isn't started in this minimal stack (42883).
+          supabase db lint --schema public --level error --fail-on error
 
       # Tests reach the local stack through supabase-js: API URL + the local
       # (well-known, non-production) service_role key, read from the CLI.

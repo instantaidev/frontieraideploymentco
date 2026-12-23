@@ -39,7 +39,7 @@ export async function dbRows(email) {
     const { rows } = await c.query(
       `select id::text, name, email, company, workflow, ip_hash, notification_status,
               notification_attempts, notified_at, received_at
-         from private.enquiries where email = $1`,
+         from public.enquiries where email = $1`,
       [email],
     )
     return rows

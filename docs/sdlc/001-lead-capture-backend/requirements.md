@@ -47,6 +47,10 @@
 | 2026-12-19 | The `{email}` fallback in error messages depends on mail working (AC-26), so that is a go-live blocker | Design §4.3 | AC-5, go-live blockers |
 | 2026-12-19 | B-5: workflow control characters → field error with canonical message (orchestrator, fix round 1). Message: `Remove unsupported invisible characters from the description.` It does not suppress other field errors | Orchestrator (QA B-5, review note) | API contract, AC-9, AC-33 |
 | 2026-12-19 | The four analyst-provisional † canonical messages (name and company control/bidi, captcha, body) are accepted as shipped, unless the UX designer objects | Orchestrator | API contract, AC-33 |
+| 2026-12-19 | Enquiry tables live in the `public` schema (not `private`) | User | AC-16, AC-29–32 |
+| 2026-12-20 | Cloudflare Turnstile removed entirely (user: over-engineering); remaining spam protection = honeypot + per-IP limits + DB daily cap; request body is name, email, company, workflow, website | User | API contract, AC-S7, AC-S9, AC-1, AC-8, AC-9, AC-14, AC-15, AC-21, AC-22, AC-24, NFRs, go-live blockers 4/6/9, prerequisites 5/11, OQ-4, OQ-21 |
+| 2026-12-20 | Backend connects via `SUPABASE_URL` + service-role key (no `enquiry_writer` role) | User | AC-21, AC-30, OQ-17 |
+| 2026-12-23 | Contact address is `agent@frontierdeploy.co` | User | AC-5, AC-17, AC-26, OQ-1, OQ-2 |
 
 ---
 
@@ -102,7 +106,7 @@ Sources: `design.md` §2.1, §3.1, §4.2; `security.md` SR-5, SR-8, SR-10, SR-14
 | `company` | string | Optional. May be absent or `""`. ≤ 200. No control or bidi characters |
 | `workflow` | string | Required (OQ-10). 1–5,000. Only `\n`, `\r` and `\t` are allowed as control characters |
 | `website` | string | Honeypot. Always sent; empty for humans |
-| `turnstileToken` | string | Required. ≤ 2,048 |
+| ~~`turnstileToken`~~ | — | **Removed 2026-12-20 (Turnstile dropped).** Not sent; now an unknown key → 400 |
 
 Any other key → 400. Every key must be a string (no type coercion).
 
@@ -111,7 +115,7 @@ Any other key → 400. Every key must be a string (no type coercion).
 | Status | Body | When |
 |---|---|---|
 | `201` | `{"id":"<uuid>"}` | Accepted and stored. Also returned for honeypot hits, with a fresh dummy UUID |
-| `400` | `{"errors":{"<key>":"<canonical message>", …}}` | Validation or captcha failure. The keys are a subset of `name`, `email`, `company`, `workflow`, `captcha`, `body` |
+| `400` | `{"errors":{"<key>":"<canonical message>", …}}` | Validation failure. The keys are a subset of `name`, `email`, `company`, `workflow`, `body` (the `captcha` key was **Removed 2026-12-20 (Turnstile dropped)**) |
 | `403` | `{"error":"forbidden"}` | Origin check failed |
 | `404` | `{"error":"not_found"}` | Unknown `/api/*` path |
 | `405` | `{"error":"method_not_allowed"}` + `Allow: POST` | Wrong method |
@@ -119,7 +123,7 @@ Any other key → 400. Every key must be a string (no type coercion).
 | `415` | `{"error":"unsupported_media_type"}` | Not `application/json` |
 | `429` | `{"error":"rate_limited"}` + `Retry-After` | Attempt, per-IP or global limit |
 | `500` | `{"error":"internal"}` | Unexpected error, including a DB write failure |
-| `503` | `{"error":"unavailable"}` | Turnstile siteverify unreachable, or DB unreachable or paused |
+| `503` | `{"error":"unavailable"}` | DB unreachable or paused (the Turnstile siteverify case was **Removed 2026-12-20 (Turnstile dropped)**) |
 
 **Canonical 400 messages.** The backend returns these strings **verbatim**. They are fixed
 server strings that never echo the input (SR-8). They come from `design.md` §4.2, plus four
@@ -139,13 +143,12 @@ the † strings before build, but both sides must use the same string.
 | workflow | Missing, empty or blank | `Describe the workflow — a sentence or two is enough.` |
 | workflow | Over 5,000 | `Shorten this to 5,000 characters or fewer — one paragraph is enough.` |
 | workflow | Disallowed control/invisible character; only `\n`, `\r` and `\t` are allowed (B-5) | `Remove unsupported invisible characters from the description.` |
-| captcha | Token missing, invalid, expired, or wrong hostname/action/age † | `The automatic spam check expired or failed.` |
 | body | Not JSON, a non-object, an unknown key, a non-string value, or prototype poisoning † | `The request could not be read.` |
 
 **Frontend rendering rule.** This reconciles design §4.2 with SR-55. For a field key, the
 frontend shows the server message **only if it exactly matches** one of the canonical strings
-for that key. Otherwise it falls back to its own copy for that field. For `captcha`, the
-frontend always shows its own *captcha-expired* alert copy (design §4.3). For `body`, it
+for that key. Otherwise it falls back to its own copy for that field. (The `captcha` row and
+its *captcha-expired* alert were **Removed 2026-12-20 (Turnstile dropped)**.) For `body`, it
 shows the *generic* alert. Server text that is not in the table is never rendered.
 
 ---
@@ -174,16 +177,16 @@ the approved defaults and the decisions in the Decision log:
   - No unhandled exception shows in the browser console.
 
   QA tests this in Playwright with the API route aborted or returning 503, and SRE tests it once in production during release verification.
-- **AC-S7** The frontend talks to the backend only over HTTP(S) through the documented endpoint (AC-1). The only backend-related values baked into the frontend build are the relative API path and the public Turnstile site key (`VITE_TURNSTILE_SITE_KEY`, which must not be a Cloudflare test key on `main`). No secrets are included.
+- **AC-S7** The frontend talks to the backend only over HTTP(S) through the documented endpoint (AC-1). The only backend-related values baked into the frontend build are the relative API path. (The public Turnstile site key `VITE_TURNSTILE_SITE_KEY` was **Removed 2026-12-20 (Turnstile dropped)**.) No secrets are included.
 - **AC-S8** The backend can be built and run locally on its own (`docker build backend/` and `docker run`, or `npm run dev` in `backend/`). In local dev the frontend reaches it through a Vite dev-server proxy (`/api` to `localhost:<port>`), so the frontend code uses the same relative path in dev and prod.
 - **AC-S9** **The browser never talks to Supabase.** All of the following hold:
   - `frontend/package.json` has no `@supabase/*` dependency.
   - The built `frontend/dist/` contains no `supabase.co` hostname, no Supabase project ref, no `anon`/`service_role` JWT (`eyJ…`), no `sb_publishable_`/`sb_secret_` key, and no Postgres connection string. CI enforces this with a grep (SR-54).
-  - On the live site, a browser network trace of a full page load plus a form submission shows requests only to `frontierdeploy.co` (and Turnstile's Cloudflare origins). No requests go to `*.supabase.co`.
+  - On the live site, a browser network trace of a full page load plus a form submission shows requests only to `frontierdeploy.co` (the Turnstile Cloudflare origins exception was **Removed 2026-12-20 (Turnstile dropped)**). No requests go to `*.supabase.co`.
   - The frontend has no `VITE_SUPABASE_*` env vars.
 
 ### Form behaviour (frontend)
-- **AC-1** Submitting a valid form sends exactly one `POST` request to the same-origin path `/api/enquiries` (no other host). The JSON body contains exactly the keys `name`, `email`, `company`, `workflow`, `website` and `turnstileToken`, as defined in the API contract.
+- **AC-1** Submitting a valid form sends exactly one `POST` request to the same-origin path `/api/enquiries` (no other host). The JSON body contains exactly the keys `name`, `email`, `company`, `workflow` and `website`, as defined in the API contract. (`turnstileToken` was **Removed 2026-12-20 (Turnstile dropped)**.)
 - **AC-2** While the request is in flight:
   - The submit button has `aria-disabled="true"`, **not** the `disabled` attribute, so focus stays on it.
   - The button label reads "Sending…".
@@ -198,7 +201,7 @@ the approved defaults and the decisions in the Decision log:
   - `curl -sI https://frontierdeploy.co/privacy` returns `200` with the privacy `<title>`. A `301` to `/privacy/` followed by a `200` is acceptable; returning the homepage is not.
   - Opening the link from the form and from the footer's "Privacy" link renders the policy.
   - The page has its own `<title>`, meta description and canonical `https://frontierdeploy.co/privacy`.
-  - The page does not load Turnstile.
+  - ~~The page does not load Turnstile.~~ **Removed 2026-12-20 (Turnstile dropped)**; no page loads it.
   - The footer links on `/privacy` (`/#services` …) return to the homepage sections.
 
 ### API behaviour (backend)
@@ -207,7 +210,7 @@ the approved defaults and the decisions in the Decision log:
   - `email` is missing, not a syntactically valid bare address (SR-6), or longer than 254 characters
   - `company` is longer than 200 code points or contains a control or bidi character (it is optional)
   - `workflow` is missing, blank, longer than 5,000 code points (required per OQ-10), or contains a disallowed control/invisible character (anything other than `\n`, `\r`, `\t`). That last case is a **`workflow` field error**, not a `body` error, and is reported alongside any other field errors in the same response (B-5)
-  - `turnstileToken` is missing or invalid (key `captcha`, see AC-14)
+  - ~~`turnstileToken` is missing or invalid (key `captcha`, see AC-14)~~ **Removed 2026-12-20 (Turnstile dropped).**
   - any unknown key is present, a value is not a string, the body is not a JSON object, or it attempts prototype poisoning (key `body`)
 
   QA verifies: an unknown key → 400 (not 201); a number for `name` → 400; `"a\r\nBcc: x@example.com"` as `name` → 400 with the canonical name message; a `workflow` containing `\u0000` together with an empty `name` → 400 with **both** the `workflow` message `Remove unsupported invisible characters from the description.` and the `name` message, and no `body` key; no response body ever contains the submitted value.
@@ -215,7 +218,7 @@ the approved defaults and the decisions in the Decision log:
 - **AC-11** Requests whose `Origin` header is not **exactly** `https://frontierdeploy.co` or `https://www.frontierdeploy.co` get `403`. This includes a **missing** Origin, `null`, `http://` variants and suffix tricks (`https://frontierdeploy.co.evil.com`). `http://localhost:5173` is allowed only outside production. If `Sec-Fetch-Site` is present, it must be `same-origin`. No response carries `Access-Control-Allow-*` headers.
 - **AC-12** A valid request returns `201` with `{ "id": "<uuid>" }` in under 2 s at p95 from a warm instance (see NFR latency). All status codes and bodies follow the API contract. No stack trace, SQLSTATE, Ajv message or provider error text appears in any response body. Every backend response carries the SR-47 header set.
 - **AC-13** **Honeypot:** the field is `website`, rendered off-screen with `tabindex="-1"` and `autocomplete="off"`, and its wrapper has `aria-hidden="true"`. If it is non-empty, the API returns `201` with a **freshly generated** UUID, in the same shape and with similar timing as a real response. It stores nothing and sends nothing. The request still counts toward the attempt limit in AC-15. A log line with outcome `spam_honeypot` is written.
-- **AC-14** **Bot challenge** (Cloudflare Turnstile, OQ-4): the token is read from `turnstileToken` and verified server-side against the constant siteverify URL with the secret from Secret Manager. The request is accepted only if all of these hold:
+- **AC-14** **Removed 2026-12-20 (Turnstile dropped).** Not tested. Spam protection is now the honeypot (AC-13) and the AC-15 limits. Original text, kept for history: **Bot challenge** (Cloudflare Turnstile, OQ-4): the token is read from `turnstileToken` and verified server-side against the constant siteverify URL with the secret from Secret Manager. The request is accepted only if all of these hold:
   - `success === true`
   - `hostname` ∈ {`frontierdeploy.co`, `www.frontierdeploy.co`}
   - `action === 'enquiry'`
@@ -223,7 +226,7 @@ the approved defaults and the decisions in the Decision log:
 
   Otherwise the API returns `400 {"errors":{"captcha":"The automatic spam check expired or failed."}}`, and nothing is stored or sent. Siteverify gets a 3 s timeout. If it fails, times out, or returns something that cannot be parsed, the API returns `503 {"error":"unavailable"}` (fail closed), and the user sees the AC-5 message. In production the backend refuses to start with a Cloudflare test secret.
 - **AC-15** **Rate limits.** The client key is the LB-appended client IP: the second-from-right `X-Forwarded-For` entry, with the offset configurable. `trustProxy` is never used. IPv6 is keyed by its /64. There are three limits:
-  - **(a) Attempt limit (D-7):** every `POST /api/enquiries`, whatever its outcome, counts. More than 30 per 10 min per key → `429` with `Retry-After`, returned before Turnstile or the DB is called.
+  - **(a) Attempt limit (D-7):** every `POST /api/enquiries`, whatever its outcome, counts. More than 30 per 10 min per key → `429` with `Retry-After`, returned before the DB is called (the "before Turnstile" ordering was **Removed 2026-12-20 (Turnstile dropped)**).
   - **(b) Per-IP accepted limit:** more than 5 accepted submissions per 10 min per key → `429` with `Retry-After`.
   - **(c) Global daily cap:** enforced **in the database** (a `BEFORE INSERT` trigger that raises a custom SQLSTATE), so it holds across instances. When the rows received in the last 24 h reach the cap, the backend returns `429` with `Retry-After`, logs `rate_limited_global`, and raises the AC-24(c) alert. The cap value is a **required configuration value** (`GLOBAL_DAILY_CAP`, passed to the DB through a migration-managed config row or function). **No number is fixed in this AC.** The backend refuses to start in production if the value is unset, not a positive integer, or not equal to the value the DB enforces. Choosing the value is a go-live blocker (OQ-20).
 
@@ -251,17 +254,17 @@ the approved defaults and the decisions in the Decision log:
 - **AC-21** **Secrets:** four Secret Manager secrets (replicated in asia-south1) are mounted as **pinned versions** (not `latest`):
   - `api-db-url`: the `enquiry_writer` pooler URI
   - `api-resend-key`: a sending-only key restricted to the notify domain
-  - `api-turnstile-secret`
+  - ~~`api-turnstile-secret`~~ **Removed 2026-12-20 (Turnstile dropped).**
   - `api-iphash-key`: at least 32 random bytes; the HMAC key for AC-16
 
   None of them appear in the repo, the image, the frontend bundle, GitHub secrets or variables, `supabase/`, or logs. The backend runs as a dedicated runtime SA that has no project-level roles and only `secretmanager.secretAccessor` on those four secrets. The Supabase service-role key is not stored in GCP. In production the backend exits non-zero on startup if any secret is missing or empty, or if any is a known test value.
-- **AC-22** **Application logging** (D-5 scope). The **application's** structured logs record, for each request: outcome, enquiry id (when there is one), latency, status and XFF entry count. The outcomes are `accepted`, `spam_honeypot`, `captcha_failed`, `rate_limited`, `rate_limited_global`, `invalid`, `forbidden_origin`, `unsupported_media_type`, `too_large`, `notify_failed` and `error`. Application logs do **not** include name, email, company, workflow text, the raw IP, `X-Forwarded-For` values, the Turnstile token, a raw `pg` error or a provider response body. QA verifies with a canary-PII test (SR-45) across the success, 400, 429, captcha-fail, DB-fail and notify-fail paths. *Platform* request logs (ALB, Cloud Run) are outside the app's control. They contain the raw IP and user-agent, and they are covered by the privacy disclosure in the NFRs, not by this AC.
+- **AC-22** **Application logging** (D-5 scope). The **application's** structured logs record, for each request: outcome, enquiry id (when there is one), latency, status and XFF entry count. The outcomes are `accepted`, `spam_honeypot`, `rate_limited`, `rate_limited_global`, `invalid`, `forbidden_origin`, `unsupported_media_type`, `too_large`, `notify_failed` and `error`. Application logs do **not** include name, email, company, workflow text, the raw IP, `X-Forwarded-For` values, a raw `pg` error or a provider response body. QA verifies with a canary-PII test (SR-45) across the success, 400, 429, DB-fail and notify-fail paths. (The `captcha_failed` outcome, the Turnstile-token log rule and the captcha-fail path were **Removed 2026-12-20 (Turnstile dropped)**.) *Platform* request logs (ALB, Cloud Run) are outside the app's control. They contain the raw IP and user-agent, and they are covered by the privacy disclosure in the NFRs, not by this AC.
 - **AC-23** **Health:** `GET /api/healthz` returns `200` without touching Supabase or the email provider. It is used for deploy verification.
 - **AC-24** **Alerting:** a Cloud Monitoring alert notifies the team (channel per OQ-2) on any of:
   - (a) an enquiry ends `failed` after its AC-18 send attempts (`outcome="notify_failed"`)
   - (b) the API's 5xx rate goes above 5% over 15 min with at least 5 requests
   - (c) the global cap in AC-15(c) is hit (`rate_limited_global`)
-  - (d) `captcha_failed` or `spam_honeypot` exceeds 50 per hour
+  - (d) `spam_honeypot` exceeds 50 per hour (`captcha_failed` **Removed 2026-12-20 (Turnstile dropped)**)
 - **AC-25** **CI/CD:** a separate workflow, `.github/workflows/backend-build-deploy.yml`, has `paths: ["backend/**", ".github/workflows/backend-build-deploy.yml"]`.
   - On push to `main`, it runs the backend tests and `npm audit --omit=dev --audit-level=high`.
   - It then builds and pushes the image **`frontier-ai-deployment-backend`** to Artifact Registry, with tag immutability on.
@@ -325,12 +328,12 @@ checks them in release prep, and the orchestrator presents them at Gate 2.
 1. **Global daily cap value decided** (OQ-20). Either ≤ 90 on the Resend free tier (100/day), or a paid Resend plan with a cap below that plan's daily quota. It is set in `GLOBAL_DAILY_CAP` and the DB config, and they match (AC-15c).
 2. **Mail works for `hello@frontierdeploy.co`** (AC-26), because every error message's email fallback depends on it (AC-5). SPF, DKIM and DMARC pass (AC-27).
 3. **Privacy policy approved** (AC-34): `privacyPolicy.status === 'approved'`, the entity, address, contact and inbox retention are filled in, and counsel has reviewed it if EU/UK prospects are targeted (OQ-7, OQ-8).
-4. **Legal counsel's answer on a cookie/consent banner for Turnstile** (OQ-21) is recorded, and implemented if required.
+4. ~~**Legal counsel's answer on a cookie/consent banner for Turnstile** (OQ-21) is recorded, and implemented if required.~~ **Removed 2026-12-20 (Turnstile dropped).**
 5. **Supabase org on Pro** (OQ-16), the DPA accepted, MFA enforced, at least 2 owners (OQ-18).
-6. **Production Turnstile keys** in place: no test site key in the bundle and no test secret in Secret Manager (AC-14, AC-S7).
+6. ~~**Production Turnstile keys** in place: no test site key in the bundle and no test secret in Secret Manager (AC-14, AC-S7).~~ **Removed 2026-12-20 (Turnstile dropped).**
 7. **Backend ingress is LB-only** and the `run.app` URL is unreachable (AC-20).
 8. **Platform-log and Resend disclosures** are in the privacy policy (D-5, D-6), and the inbox retention rule is set (AC-35).
-9. **PR #7 (production hardening) is merged or rebased onto**, so the Turnstile CSP change (SR-53) lands on the real header set.
+9. **PR #7 (production hardening) is merged or rebased onto.** (The Turnstile CSP change (SR-53) it carried was **Removed 2026-12-20 (Turnstile dropped)**.)
 
 ## Accepted risks (v1)
 
@@ -338,7 +341,7 @@ These risks are accepted by the user or stand as the default, and are recorded f
 `security.md` §5:
 - R-1: in-memory per-IP limits are per instance; the global cap is in the DB.
 - R-2: no Cloud Armor (OQ-11).
-- R-3: Turnstile is a third-party script in the page origin.
+- ~~R-3: Turnstile is a third-party script in the page origin.~~ **Removed 2026-12-20 (Turnstile dropped).**
 - R-4: the inbox receives attacker-authored text.
 - **R-5: DB traffic crosses the public internet** (TLS verify-full, password auth). Supabase network restrictions and a static egress IP are **not in v1** (user, 2026-12-19).
 - R-6: platform logs keep the raw IP and UA for 30 days (disclosed).
@@ -346,7 +349,7 @@ These risks are accepted by the user or stand as the default, and are recorded f
 
 ## Non-functional
 
-- **Performance/latency:** API p95 under 2 s for warm requests, measured at the LB. A cold start (min instances 0) may add up to about 3 s. The server request deadline is 12 s and the client timeout is 15 s. The client waits up to 8 s for the Turnstile token, and that wait counts inside the 15 s. Adding the form must not add more than 50 KB gzipped to the initial JS bundle, and the policy text is not in the homepage bundle. Turnstile loads only when the contact section is within 600px of the viewport or the form gets focus. No change to LCP on the hero.
+- **Performance/latency:** API p95 under 2 s for warm requests, measured at the LB. A cold start (min instances 0) may add up to about 3 s. The server request deadline is 12 s and the client timeout is 15 s. (The 8 s Turnstile token wait and the lazy-loading rule for Turnstile were **Removed 2026-12-20 (Turnstile dropped)**.) Adding the form must not add more than 50 KB gzipped to the initial JS bundle, and the policy text is not in the homepage bundle. No change to LCP on the hero.
 - **Availability:** best effort on a single region (asia-south1), with no SLA. Lead durability matters more than uptime: an enquiry is never reported as sent unless it was stored. When the API is down, the visitor gets the AC-5 fallback. The backend and frontend fail independently: a backend outage must not affect page delivery (AC-S6). If Supabase is unreachable or paused, the backend returns 5xx (AC-16) and the visitor sees the AC-5 fallback. A paused project is unacceptable in production (OQ-16). The backend's DB connect and statement timeout is 5 s, so the 12 s deadline holds on a DB stall.
 - **Runtime:** Node.js **24 LTS** (maintenance until about 2028-04) on a digest-pinned, non-root base (distroless `nodejs24` preferred). Minimal runtime deps: `fastify` ≥ 5.3.2 and `pg`, plus at most one small utility. No `@supabase/*`, `resend` SDK, `axios` or `@fastify/cors` (SR-67–SR-69). Install with `npm ci --ignore-scripts`. Cloud Run: max-instances 3, min-instances 0, concurrency 40, timeout 30 s, 1 CPU / 512 Mi.
 - **Accessibility (WCAG 2.2 AA):**
@@ -356,7 +359,7 @@ These risks are accepted by the user or stand as the default, and are recorded f
   - Status messages work (4.1.3).
   - Focus is managed on error and stays visible (2.4.7, 2.4.11). The busy button uses `aria-disabled`, so focus is never lost.
   - Target size is at least 24×24 (2.5.8).
-  - The bot challenge is not a cognitive test (3.3.8 Accessible Authentication). Turnstile's managed/interaction-only mode is acceptable, and an image puzzle is not.
+  - ~~The bot challenge is not a cognitive test (3.3.8 Accessible Authentication). Turnstile's managed/interaction-only mode is acceptable, and an image puzzle is not.~~ **Removed 2026-12-20 (Turnstile dropped)**; there is no bot challenge, so 3.3.8 is met trivially.
   - The honeypot is hidden from assistive tech.
   - Contrast tokens are as in `design.md` §2.2 and §6.
 - **Security:** `security.md` §7 (SR-1 to SR-75) is the normative security spec. The AC ↔ SR map is in §8 of that file. Headlines:
@@ -367,7 +370,7 @@ These risks are accepted by the user or stand as the default, and are recorded f
   - Secrets are only in Secret Manager, with pinned versions and Data Access audit logs.
   - The runtime SA and the backend deployer SA are separate and least-privilege.
   - WIF is scoped to the backend workflow on `main`.
-  - The frontend CSP changes only `script-src` and `frame-src` to add `https://challenges.cloudflare.com`.
+  - ~~The frontend CSP changes only `script-src` and `frame-src` to add `https://challenges.cloudflare.com`.~~ **Removed 2026-12-20 (Turnstile dropped)**; the frontend CSP gets no Cloudflare additions.
 - **Privacy (DPDP Act 2023 India; GDPR/UK GDPR for EU/UK prospects, per OQ-8):**
   - Data minimisation: collect only the four fields. The IP is used only for rate limiting and stored only as a keyed HMAC (AC-16). No user-agent is stored.
   - Notice at the point of collection (AC-8).
@@ -380,12 +383,12 @@ These risks are accepted by the user or stand as the default, and are recorded f
     - Resend email logs: per the provider's documented retention, which is disclosed.
     - **Platform request logs** (ALB/Cloud Run, containing the raw IP, user-agent and referer): 30 days by Google Cloud by default. Disclose this, and do not raise the `_Default` bucket retention (D-5).
   - **Deletion on request:** AC-35 procedure across DB, inbox and Resend. It is run by an org owner. The `enquiry_writer` role cannot delete (AC-30). Respond within the statutory period (about one month).
-  - **Processors** named in the policy: Google Cloud, **Supabase**, Resend (US), Cloudflare Turnstile (IP and browser signals), and the mail host.
+  - **Processors** named in the policy: Google Cloud, **Supabase**, Resend (US), and the mail host. (Cloudflare Turnstile **Removed 2026-12-20 (Turnstile dropped)**.)
   - **Supabase DPA:** accept or sign it before go-live, and record its sub-processors. Supabase is a US company with hosting on AWS, so support or sub-processor access may involve transfer outside India. Disclose this under DPDP, and rely on the DPA/SCCs for GDPR.
   - **Cross-border transfer:** Resend processes in the US, and this is disclosed.
   - **Dashboard access:** Supabase dashboard access is personal-data access. Limit org members to named people with MFA enforced (OQ-18).
-  - **Cookie/consent for Turnstile:** whether a banner is required is an open item for legal counsel before go-live (OQ-21). Turnstile is generally treated as strictly necessary security processing and sets no marketing cookies, but counsel decides.
-- **Spam/abuse:** honeypot (AC-13), Turnstile (AC-14), the attempt, per-IP and DB-enforced global limits (AC-15), body size cap (AC-10), exact Origin check (AC-11), max-instances 3. The per-IP limits are in memory and per instance (R-1), which is acceptable because the global cap holds across instances. Cloud Armor is an optional upgrade (OQ-11).
+  - **Cookie/consent for Turnstile — Removed 2026-12-20 (Turnstile dropped).** Original text: whether a banner is required is an open item for legal counsel before go-live (OQ-21). Turnstile is generally treated as strictly necessary security processing and sets no marketing cookies, but counsel decides.
+- **Spam/abuse:** honeypot (AC-13), the attempt, per-IP and DB-enforced global limits (AC-15), body size cap (AC-10), exact Origin check (AC-11), max-instances 3. The per-IP limits are in memory and per instance (R-1), which is acceptable because the global cap holds across instances. Cloud Armor is an optional upgrade (OQ-11). (Turnstile (AC-14) **Removed 2026-12-20 (Turnstile dropped)**.)
 - **Cost:** incremental GCP run-rate target under US$5/month for the API at expected volume (fewer than 500 enquiries/month). The **database** is Supabase:
   - **Pro:** about US$25/month per org. That includes compute credits that cover one Micro project, daily backups, no auto-pause, and 8 GB of DB, far more than needed. Pro is required from go-live (OQ-16).
   - **Free:** US$0, but the project pauses after about 1 week of inactivity, has no daily backups, and is limited to 2 projects.
@@ -489,7 +492,7 @@ the AC noted.
 2. **SPF** (blocks AC-27): one TXT record at the apex that includes the mail host and the sending provider (or the provider's return-path subdomain), ending `~all`. There is none today.
 3. **DKIM** (blocks AC-27): publish the CNAME/TXT keys from the mail host and from Resend. Send from a subdomain such as `notify.frontierdeploy.co`, to isolate reputation. Keep DMARC `p=quarantine`, and add a `rua=` reporting address once the mailbox exists.
 4. **Resend account** (blocks AC-17): sign up, verify the sending subdomain, and create a **sending-only** API key restricted to that domain. Store it in Secret Manager as `api-resend-key`. Do not put it in chat, the repo or GitHub. **Choose the plan together with the global cap value** (OQ-20, go-live blocker 1).
-5. **Cloudflare account for Turnstile** (blocks AC-14): create a widget for `frontierdeploy.co` and `www`, used with action `enquiry`. The **production** site key is public and goes into the frontend build as `VITE_TURNSTILE_SITE_KEY`. The secret goes in Secret Manager as `api-turnstile-secret`. Cloudflare DNS is **not** required, and DNS stays at GoDaddy.
+5. **Removed 2026-12-20 (Turnstile dropped); no longer required.** Original text: **Cloudflare account for Turnstile** (blocks AC-14): create a widget for `frontierdeploy.co` and `www`, used with action `enquiry`. The **production** site key is public and goes into the frontend build as `VITE_TURNSTILE_SITE_KEY`. The secret goes in Secret Manager as `api-turnstile-secret`. Cloudflare DNS is **not** required, and DNS stays at GoDaddy.
 6. **gcloud auth**: the local token is expired (`plans.md:31-32`). The user must run `gcloud auth login` interactively before any devops step:
    - enable Secret Manager (with Data Access audit logs)
    - create the runtime SA and the dedicated backend deployer SA, with resource-level bindings
@@ -517,14 +520,14 @@ the AC noted.
 10. **Privacy policy text** (blocks AC-8, AC-34; go-live blocker 3). It needs:
     - the legal entity name and address
     - a privacy contact
-    - the processors: Google Cloud, Supabase and its DPA, Resend (US), Cloudflare Turnstile, and the mail host
+    - the processors: Google Cloud, Supabase and its DPA, Resend (US), and the mail host (Cloudflare Turnstile **Removed 2026-12-20 (Turnstile dropped)**)
     - the data location (India, Mumbai)
     - retention per store: DB 12 months; backups about 7 days; inbox; Resend logs; **30-day platform request logs with IP and UA**
     - the HMAC'd IP
     - the rights of data principals and subjects
 
     Use the `design.md` §4.4 template. Counsel reviews it if EU/UK prospects are targeted. No legal entity appears anywhere on the site today.
-11. **Legal counsel: Turnstile cookie/consent banner** (OQ-21, go-live blocker 4).
+11. ~~**Legal counsel: Turnstile cookie/consent banner** (OQ-21, go-live blocker 4).~~ **Removed 2026-12-20 (Turnstile dropped).**
 12. **Node.js 24 LTS** locally for backend development, matching the image (the frontend build stage is separate).
 
 ## Out of scope
@@ -533,8 +536,8 @@ the AC noted.
 - CRM integration (HubSpot etc.), lead scoring, an admin UI for viewing leads (the Supabase table editor and SQL editor, restricted to org members, are enough for v1), Supabase Auth, Storage, Realtime and Edge Functions (only Postgres is used), staging or preview Supabase projects or branching, and marketing email or newsletter opt-in.
 - **Supabase network restrictions / Cloud NAT static egress IP** (U-4): not in v1, an accepted risk (R-5).
 - Fixing the run.app bypass on the **frontend** service. It is planned separately. This task only sets ingress on the new API service.
-- A site-wide CSP/security-headers overhaul. Only the Turnstile `script-src`/`frame-src` additions (SR-53) are in scope, applied on top of PR #7.
-- Terms of service and analytics. Whether a cookie banner is needed is **not** out of scope: it is a go-live open item for counsel (OQ-21). Building a banner is in scope only if counsel requires one.
+- A site-wide CSP/security-headers overhaul. (The Turnstile `script-src`/`frame-src` additions (SR-53) were **Removed 2026-12-20 (Turnstile dropped)**.)
+- Terms of service and analytics. (The Turnstile cookie-banner item, OQ-21, was **Removed 2026-12-20 (Turnstile dropped)**.)
 - Multi-region or HA deployment, and an SLA.
 - Fixing the stale README ports, web fonts, and other items under CLAUDE.md "Known facts".
 
@@ -554,13 +557,13 @@ the AC noted.
 ## Open questions
 
 Gate 1 approved every default on 2026-12-19, so OQ-1 to OQ-19 are **resolved to their
-defaults** unless they are marked as changed. OQ-20 and OQ-21 are still **open** and are
-go-live blockers.
+defaults** unless they are marked as changed. OQ-20 is still **open** and is a go-live
+blocker. (OQ-21 was **Removed 2026-12-20 (Turnstile dropped)**.)
 
 - **OQ-1 Email hosting for `hello@frontierdeploy.co`:** Google Workspace, Zoho Mail, or forwarding only (to which existing inbox)? *Default (approved): Google Workspace Business Starter, 1 user, with `hello@` as a group or alias, so the team can reply as `hello@`.*
 - **OQ-2 Who receives enquiry notifications and alerts?** *Default (approved): `hello@frontierdeploy.co` for both. Cloud Monitoring alerts also go to the same address.*
 - **OQ-3 Routing to the separate backend:** same-origin `/api/*` via the existing LB URL map (Option A), or its own subdomain `api.frontierdeploy.co` (Option B)? *Default (approved): Option A, same-origin `/api/*`.*
-- **OQ-4 Bot protection:** *Default (approved): Turnstile (managed, `interaction-only`) plus the `website` honeypot plus the AC-15 limits.*
+- **OQ-4 Bot protection (changed 2026-12-20):** *Decided: the `website` honeypot plus the AC-15 limits (per-IP and DB daily cap). Turnstile **Removed 2026-12-20 (Turnstile dropped)**. Original default: Turnstile (managed, `interaction-only`) plus the `website` honeypot plus the AC-15 limits.*
 - **OQ-5 Lead storage details and retention:** *Default (approved): Supabase Postgres in ap-south-1 (Mumbai), `private.enquiries`. 12-month retention enforced in the DB by a daily `pg_cron` job. No user-agent. IP stored only as an HMAC (D-8).*
 - **OQ-6 Send an automatic acknowledgement email to the submitter?** *Default (approved): no. Enabling it later requires a SecOps review.*
 - **OQ-7 Privacy policy:** who provides the text, and what legal entity name and address go on it? *Default (approved): the user supplies the entity details. The engineer publishes the `design.md` §4.4 template at `/privacy` with `status: 'draft'`. Go-live requires `'approved'` (AC-34).*
@@ -577,7 +580,7 @@ go-live blockers.
 - **OQ-18 Who owns the Supabase organisation?** *Default (approved): a company-owned org, at least 2 owners, MFA enforced, company billing.*
 - **OQ-19 How migrations reach production:** *Default (approved): manual `supabase db push` by devops under the Ops gate.*
 - **OQ-20 (OPEN — go-live blocker) Global daily cap value and Resend plan.** The cap must stay below the email provider's daily send quota. Otherwise, during a spam wave, every accepted lead past the quota ends `failed`. The user skipped this decision on 2026-12-19. Options: (a) Resend free tier (100/day) with `GLOBAL_DAILY_CAP` ≤ 90; (b) a paid Resend plan (from about US$20/mo) with a cap below that plan's daily quota (e.g. 200). *Recommended default: (a) with a cap of 90. At under 500 genuine enquiries per month (about 17/day), 90 leaves more than 5× headroom at $0. Revisit if the AC-24(c) alert ever fires on genuine traffic.* The build does not wait for this, because the value is config. Go-live does.
-- **OQ-21 (OPEN — go-live blocker, for legal counsel) Does Cloudflare Turnstile require a cookie/consent banner** under GDPR/ePrivacy and DPDP for EU/UK and Indian visitors? *Recommended default (subject to counsel): no banner. Treat Turnstile as strictly necessary security processing, disclose it in the privacy policy (processor, IP and browser signals), and load it only near the form. If counsel says a banner is required, a follow-up UX/FE task adds one before go-live.*
+- **OQ-21 — Removed 2026-12-20 (Turnstile dropped); no longer open or a go-live blocker.** Original text: **Does Cloudflare Turnstile require a cookie/consent banner** under GDPR/ePrivacy and DPDP for EU/UK and Indian visitors? *Recommended default (subject to counsel): no banner. Treat Turnstile as strictly necessary security processing, disclose it in the privacy policy (processor, IP and browser signals), and load it only near the form. If counsel says a banner is required, a follow-up UX/FE task adds one before go-live.*
 
 ## Suggested track and downstream agents
 

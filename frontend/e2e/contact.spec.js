@@ -1,5 +1,5 @@
 // Contact form end to end: real browser -> vite preview /api proxy -> real
-// backend app -> local Supabase (enquiry_writer) -> mock Resend.
+// backend app -> local Supabase (supabase-js, service_role) -> mock Resend.
 import {
   backendLogs,
   dbRows,
@@ -57,7 +57,7 @@ test.describe('happy path', () => {
     )
     expect(body.website).toBe('')
 
-    // AC-16: row in private.enquiries
+    // AC-16: row in public.enquiries
     const rows = await dbRows(v.email)
     expect(rows).toHaveLength(1)
     const row = rows[0]
@@ -191,9 +191,18 @@ test.describe('validation', () => {
     page,
     apiRequests,
   }) => {
-    // A stray control character in the workflow passes client validation
-    // (the contract has no client message for it) and the server rejects it.
-    const v = { ...validValues('server400'), workflow: 'Bad \u0007 bell character' }
+    // Client validation now mirrors every server rule (src/lib/enquiry.js), so
+    // no typed value reaches a server 400. The form is filled with valid values
+    // and the outgoing body is rewritten in flight: the REAL backend receives a
+    // stray control character in the workflow and rejects it.
+    const v = validValues('server400')
+    await page.route(
+      (url) => url.hostname === 'localhost' && url.pathname === '/api/enquiries',
+      (route) => {
+        const body = JSON.parse(route.request().postData() || '{}')
+        route.fallback({ postData: JSON.stringify({ ...body, workflow: 'Bad \u0007 bell character' }) })
+      },
+    )
     await page.goto('/#contact')
     await fillForm(page, v)
     const responseP = page.waitForResponse((r) => r.url().endsWith('/api/enquiries'))
@@ -204,6 +213,8 @@ test.describe('validation', () => {
     expect(JSON.stringify(json)).not.toContain('bell')
     await expect(page.locator('#c-name')).toHaveValue(v.name)
     await expect(page.locator('#c-workflow')).toHaveValue(v.workflow)
+    await expect(page.locator('#c-workflow')).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.locator('#c-workflow')).toBeFocused()
     await expect(statusRegion(page)).toBeEmpty()
     await expect(page.getByText(/Thanks/)).toHaveCount(0)
     expect(await dbRows(v.email)).toHaveLength(0)

@@ -1,11 +1,14 @@
 // E2E harness: runs the REAL backend app (the backend package src, unmodified) in
-// non-production mode against the local Supabase stack, as enquiry_writer.
+// non-production mode against the local Supabase stack, through supabase-js with the
+// local stack's API URL and service_role key (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
+// from the environment, as CI exports them; otherwise read from `supabase status -o json`).
 //
 // The backend has no setting to override the Resend URL (it is a constant,
 // SR-39). The harness therefore uses the same seam the backend's own tests
 // use, buildApp({ fetchImpl }), and passes a fetch that rewrites ONLY that
-// constant URL to a local mock HTTP server in this process. Everything else (validation, Origin check, limits, DB insert as
-// enquiry_writer, mail payload building, status update) is production code.
+// constant URL to a local mock HTTP server in this process; Supabase requests go to the
+// real local stack untouched. Everything else (validation, Origin check, limits, DB insert
+// via the Data API, mail payload building, status update) is production code.
 //
 // Origin: see "Front door" below.
 //
@@ -14,12 +17,12 @@
 //   POST /mode {resend}
 //        resend: 'ok' | 'fail'
 //
-// The enquiry_writer password is random per run, set as a client-computed
-// SCRAM verifier (like psql \password, as the backend DB tests do) and removed
-// again on shutdown together with the rows this run created.
+// The admin DB URL (postgres superuser on the local stack) is used only to delete the
+// rows this run created in public.enquiries on shutdown.
 
 import http from 'node:http'
-import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -42,14 +45,31 @@ const ADMIN_URL =
   process.env.SUPABASE_DB_ADMIN_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 export const E2E_EMAIL_DOMAIN = 'qa-e2e.example'
 
-function scramVerifier(password) {
-  const salt = randomBytes(16)
-  const iterations = 4096
-  const salted = pbkdf2Sync(password, salt, iterations, 32, 'sha256')
-  const clientKey = createHmac('sha256', salted).update('Client Key').digest()
-  const storedKey = createHash('sha256').update(clientKey).digest()
-  const serverKey = createHmac('sha256', salted).update('Server Key').digest()
-  return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`
+// Supabase API URL + service_role key: env first (CI), else the local CLI.
+function supabaseCredentials() {
+  let url = (process.env.SUPABASE_URL || '').trim()
+  let key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  if (!url || !key) {
+    let status
+    try {
+      status = JSON.parse(
+        execFileSync('supabase', ['status', '-o', 'json'], {
+          cwd: resolve(backendDir, '..'),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      )
+    } catch (err) {
+      throw new Error(
+        'e2e harness: set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or run `supabase start` ' +
+          `so \`supabase status -o json\` works (${err.code || 'failed'})`,
+      )
+    }
+    url ||= status.API_URL || ''
+    key ||= status.SERVICE_ROLE_KEY || status.SECRET_KEY || ''
+  }
+  if (!url || !key) throw new Error('e2e harness: no Supabase API URL or service_role key found')
+  return { url, key }
 }
 
 const state = { resend: 'ok', emails: [] }
@@ -96,18 +116,15 @@ const harnessFetch = (url, init) => {
   return Promise.reject(new Error(`e2e harness: unexpected outbound URL ${url}`))
 }
 
-// --- enquiry_writer password for this run
+const supabase = supabaseCredentials()
 const admin = new pg.Client({ connectionString: ADMIN_URL })
 await admin.connect()
-const writerPassword = randomBytes(24).toString('base64url')
-await admin.query(`alter role enquiry_writer password ${admin.escapeLiteral(scramVerifier(writerPassword))}`)
-const adminUrl = new URL(ADMIN_URL)
 
 const config = loadConfig({
   NODE_ENV: 'development',
   PORT: String(PORT),
-  DATABASE_URL: `postgresql://enquiry_writer:${encodeURIComponent(writerPassword)}@${adminUrl.hostname}:${adminUrl.port}${adminUrl.pathname}`,
-  DB_SSL: 'disable',
+  SUPABASE_URL: supabase.url,
+  SUPABASE_SERVICE_ROLE_KEY: supabase.key,
   RESEND_API_KEY: 're_local_e2e_mock_only_000000',
   IP_HASH_KEY: randomBytes(32).toString('base64url'),
   NOTIFY_FROM: 'notifications@notify.frontierdeploy.co',
@@ -120,7 +137,7 @@ const logger = createLogger((line) => {
   logLines.push(line)
   process.stdout.write(line)
 })
-const db = createDb(config.db)
+const db = createDb(config.supabase)
 const app = buildApp({ config, db, logger, fetchImpl: harnessFetch })
 await app.listen({ host: '127.0.0.1', port: 0 })
 const appPort = app.server.address().port
@@ -173,8 +190,7 @@ async function shutdown() {
     front.close()
     await app.close()
     await db.close()
-    await admin.query('delete from private.enquiries where email like $1', [`%@${E2E_EMAIL_DOMAIN}`])
-    await admin.query('alter role enquiry_writer password null')
+    await admin.query('delete from public.enquiries where email like $1', [`%@${E2E_EMAIL_DOMAIN}`])
     await admin.end()
   } finally {
     mock.close()

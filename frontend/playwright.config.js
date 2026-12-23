@@ -4,6 +4,8 @@ import { defineConfig, devices } from '@playwright/test'
 // with /api proxied (vite.config.js) to the real backend app running on the
 // local Supabase stack (e2e/support/backend-server.mjs). Requires:
 //   - `supabase start` (local stack, migrations applied) and the backend package installed (npm ci in the backend dir)
+//   - SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in the env (CI), or the `supabase` CLI on PATH
+//     so the harness can read them from `supabase status -o json`
 //   - `npx playwright install chromium`
 // Ports are overridable for machines where they are taken.
 const PREVIEW_PORT = Number(process.env.QA_PREVIEW_PORT || 4173)
