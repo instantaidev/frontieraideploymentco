@@ -229,6 +229,16 @@ jobs:
       SUPABASE_CLI_VERSION: "3.7.0"
       SUPABASE_CLI_SHA256: d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1
     steps:
+      # supabase/config.toml binds host ports 54320-54329, inside Linux's
+      # ephemeral range (32768-60999). An outbound connection (npm, docker
+      # pulls) can be auto-assigned one of them, and `supabase start` then
+      # fails with "failed to bind host port ... 54322: address already in
+      # use". Reserve the range before any network-heavy step so the kernel
+      # never hands these ports out as ephemeral source ports.
+      - name: Reserve local Supabase ports
+        working-directory: .
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,6 +278,12 @@ jobs:
         run: |
           set -euo pipefail
           supabase --version
+          # A connection opened before the reservation may still hold a port.
+          for _ in $(seq 1 30); do
+            [ -z "$(ss -Htan '( sport >= :54320 and sport <= :54329 )')" ] && break
+            sleep 1
+          done
+          ss -Htanp '( sport >= :54320 and sport <= :54329 )' || true
           supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
           supabase db reset
 

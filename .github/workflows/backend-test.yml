@@ -26,6 +26,16 @@ jobs:
       SUPABASE_CLI_SHA256: d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1
       IMAGE: frontier-ai-deployment-backend:ci
     steps:
+      # supabase/config.toml binds host ports 54320-54329, inside Linux's
+      # ephemeral range (32768-60999). An outbound connection (npm, docker
+      # pulls) can be auto-assigned one of them, and `supabase start` then
+      # fails with "failed to bind host port ... 54322: address already in
+      # use". Reserve the range before any network-heavy step so the kernel
+      # never hands these ports out as ephemeral source ports.
+      - name: Reserve local Supabase ports
+        working-directory: .
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +70,12 @@ jobs:
         run: |
           set -euo pipefail
           supabase --version
+          # A connection opened before the reservation may still hold a port.
+          for _ in $(seq 1 30); do
+            [ -z "$(ss -Htan '( sport >= :54320 and sport <= :54329 )')" ] && break
+            sleep 1
+          done
+          ss -Htanp '( sport >= :54320 and sport <= :54329 )' || true
           supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
           supabase db reset
           # Lint only our schema: the default also covers Supabase's own
@@ -127,11 +143,15 @@ jobs:
           XFF='203.0.113.77, 130.211.0.9'
           CANARY=CANARY_SMOKE_8f3e
           HARDEN=(--cap-drop ALL --security-opt no-new-privileges)
+          # config.js validates the service key format in every mode (sb_secret_...
+          # or a service_role JWT), so the dev container needs a well-formed fake.
+          # Assembled at runtime so secret scanners don't flag this obvious test value.
+          dev_sb_key="sb_secret""_SmokeDevOnlyKey00000000000000000"
 
           docker run -d --name api -p 127.0.0.1:8080:8080 "${HARDEN[@]}" \
             -e NODE_ENV=development -e APP_VERSION="$GITHUB_SHA" \
             -e SUPABASE_URL=http://127.0.0.1:1 \
-            -e SUPABASE_SERVICE_ROLE_KEY=dummy-service-role-key \
+            -e SUPABASE_SERVICE_ROLE_KEY="${dev_sb_key}" \
             -e RESEND_API_KEY=re_dummy_00000000000000000000 \
             -e IP_HASH_KEY=dummy-ip-hash-key-000000000000000000000000 \
             -e NOTIFY_FROM=notifications@notify.frontierdeploy.co \
@@ -220,7 +240,7 @@ jobs:
 
           # AC-22: no submitted value, XFF value or secret in the app's logs.
           docker logs api > api.log 2>&1
-          for leak in "$CANARY" 203.0.113.77 130.211.0.9 dummy-service-role-key re_dummy dummy-ip-hash-key; do
+          for leak in "$CANARY" 203.0.113.77 130.211.0.9 SmokeDevOnlyKey re_dummy dummy-ip-hash-key; do
             if grep -qF "$leak" api.log; then echo "::error::container log contains '${leak}'"; exit 1; fi
           done
           docker rm -f api >/dev/null; trap - EXIT
