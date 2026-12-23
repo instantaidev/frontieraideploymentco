@@ -60,7 +60,7 @@ export async function dbRows(email) {
 // - every request to a Google analytics host is answered locally with a stub
 //   (CI never talks to Google) and recorded in `googleRequests`.
 export const CONSENT_KEY = 'fadc-consent-v1'
-export const GA_ID = 'G-36V46EBNZ9'
+export const GA_ID = 'G-PQNK9BQCCX'
 const GOOGLE_HOST_RE = /(^|\.)(googletagmanager\.com|google-analytics\.com|analytics\.google\.com)$/
 export const isGoogleAnalyticsUrl = (url) => GOOGLE_HOST_RE.test(new URL(url).hostname)
 

@@ -20,8 +20,8 @@ beforeEach(() => resetAnalytics())
 afterEach(() => resetAnalytics({ measurementId: '' }))
 
 describe('config', () => {
-  it('production build: default ID G-36V46EBNZ9 from site.js', () => {
-    expect(resolveConfig({ DEV: false })).toEqual({ measurementId: 'G-36V46EBNZ9', debug: false })
+  it('production build: default ID G-PQNK9BQCCX from site.js', () => {
+    expect(resolveConfig({ DEV: false })).toEqual({ measurementId: 'G-PQNK9BQCCX', debug: false })
   })
 
   it('VITE_GA_MEASUREMENT_ID overrides it; empty disables analytics', () => {
@@ -33,7 +33,7 @@ describe('config', () => {
   it('off in vite dev unless VITE_GA_DEBUG=1', () => {
     expect(resolveConfig({ DEV: true }).measurementId).toBe('')
     expect(resolveConfig({ DEV: true, VITE_GA_DEBUG: '1' })).toEqual({
-      measurementId: 'G-36V46EBNZ9',
+      measurementId: 'G-PQNK9BQCCX',
       debug: true,
     })
   })
