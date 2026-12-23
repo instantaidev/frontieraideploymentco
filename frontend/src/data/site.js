@@ -334,7 +334,7 @@ export const cookiePolicy = {
 // overrides it at build time; set it to an empty string to build without
 // analytics. lib/analytics.js loads nothing until the visitor accepts.
 export const analytics = {
-  measurementId: 'G-36V46EBNZ9',
+  measurementId: 'G-PQNK9BQCCX',
 }
 
 // Consent banner and the "Cookie settings" control (footer Legal column and

@@ -44,7 +44,7 @@ export const cookiePolicySections = [
     list: [
       'fadc-consent-v1 (local storage, strictly necessary) — set by us when you click "Accept analytics" or "Decline", to remember your choice and when you made it so the banner does not ask again on every page. It holds only "granted" or "denied" and a timestamp, is never sent to us or anyone else, and stays until you change your choice or clear your browser storage [renewal period for the consent choice — counsel to confirm].',
       '_ga (analytics cookie, only with your consent) — set by Google Analytics (provider: Google) to tell one visitor apart from another with a random identifier, so we can count visitors rather than page loads. Expires after 2 years.',
-      '_ga_<container-id> (analytics cookie, only with your consent; on this site _ga_36V46EBNZ9) — set by Google Analytics (provider: Google) to keep track of the current visit (session). Expires after 2 years.',
+      '_ga_<container-id> (analytics cookie, only with your consent; on this site _ga_PQNK9BQCCX) — set by Google Analytics (provider: Google) to keep track of the current visit (session). Expires after 2 years.',
     ],
   },
   {

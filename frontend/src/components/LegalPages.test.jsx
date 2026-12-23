@@ -89,7 +89,7 @@ describe('Cookie Policy describes the consent-gated Google Analytics cookies (ta
     expect(text).not.toContain('This site sets no cookies.')
     expect(text).toContain('This site uses cookies only for Google Analytics, and only if you accept them.')
     expect(text).toMatch(/_ga \(analytics cookie, only with your consent\)[^]*provider: Google[^]*Expires after 2 years\./)
-    expect(text).toMatch(/_ga_<container-id> \(analytics cookie, only with your consent; on this site _ga_36V46EBNZ9\)[^]*Expires after 2 years\./)
+    expect(text).toMatch(/_ga_<container-id> \(analytics cookie, only with your consent; on this site _ga_PQNK9BQCCX\)[^]*Expires after 2 years\./)
     expect(text).toContain('fadc-consent-v1 (local storage, strictly necessary)')
     expect(text).toContain('aggregate usage statistics')
     expect(text).toContain('"Cookie settings" at the bottom of every page')
