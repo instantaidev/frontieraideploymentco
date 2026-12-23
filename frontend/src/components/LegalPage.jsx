@@ -1,9 +1,11 @@
+import CookieSettingsButton from './CookieSettingsButton.jsx'
 import EmailText from './EmailText.jsx'
 
 // Shared layout for the legal pages. `meta` is the page's { status, updated }
 // release flag from site.js: anything other than 'approved' shows the draft
 // banner (fail safe). `copy` holds draftBanner / eyebrow / title /
-// updatedLabel; each section has `body` (paragraphs) and optionally `list`.
+// updatedLabel; each section has `body` (paragraphs) and optionally `list`
+// and `cookieSettings: true` (renders the "Cookie settings" button after it).
 function LegalPage({ meta, copy, sections }) {
   return (
     <main className="policy">
@@ -37,6 +39,11 @@ function LegalPage({ meta, copy, sections }) {
                   </li>
                 ))}
               </ul>
+            )}
+            {section.cookieSettings && (
+              <p className="policy-body">
+                <CookieSettingsButton className="btn btn-secondary policy-settings" />
+              </p>
             )}
           </section>
         ))}

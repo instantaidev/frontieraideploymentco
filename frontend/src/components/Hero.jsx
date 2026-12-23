@@ -1,4 +1,5 @@
 import { company, stats } from '../data/site.js'
+import { track } from '../lib/analytics.js'
 
 function Hero() {
   return (
@@ -15,10 +16,18 @@ function Hero() {
           line, measured on outcomes rather than decks.
         </p>
         <div className="button-row">
-          <a className="btn btn-primary" href="#contact">
+          <a
+            className="btn btn-primary"
+            href="#contact"
+            onClick={() => track('cta_click', { cta_id: 'book_call', location: 'hero' })}
+          >
             {company.ctaLabel}
           </a>
-          <a className="btn btn-ghost" href="#os">
+          <a
+            className="btn btn-ghost"
+            href="#os"
+            onClick={() => track('cta_click', { cta_id: 'see_deploymentos', location: 'hero' })}
+          >
             See DeploymentOS
           </a>
         </div>
