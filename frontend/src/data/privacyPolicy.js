@@ -45,7 +45,7 @@ export const privacyPolicySections = [
     id: 'p-where',
     heading: 'Where it is stored',
     body: [
-      'Enquiries are stored in a database in Mumbai, India. A copy is emailed to our team inbox so an engineer can reply.',
+      'Enquiries are stored in a database in Mumbai, India. A copy is sent by email through Google Workspace (Gmail) to our team inbox, also hosted on Google Workspace, so an engineer can reply.',
     ],
   },
   {
@@ -54,8 +54,7 @@ export const privacyPolicySections = [
     list: [
       'Google Cloud — hosts the website and the service that receives the form (Mumbai, India), and keeps the request logs described below.',
       'Supabase — hosts the enquiry database (Mumbai, India). Supabase staff may access it from outside India for support, under its data processing agreement.',
-      'Resend — sends the notification email to our team (processes data in the United States).',
-      '[Mail host, e.g. Google Workspace] — hosts our team inbox.',
+      'Google Workspace (Gmail), operated by Google — sends the notification email to our team, hosts our team inbox, and is used to receive and send enquiry emails. Google may process this data outside India, including in the United States [data locations and transfer safeguards — counsel to confirm].',
     ],
   },
   {
@@ -63,8 +62,7 @@ export const privacyPolicySections = [
     heading: 'How long we keep it',
     list: [
       'Enquiry database: we delete each enquiry 12 months after we receive it. Deleted records can remain in encrypted database backups for up to about 7 days more.',
-      'Team inbox: notification emails are kept for [retention to confirm — at most 12 months].',
-      'Email provider: Resend keeps a log of each notification email for [Resend log retention to confirm].',
+      'Team inbox (Google Workspace (Gmail)): notification and enquiry emails are kept for [Google Workspace mailbox retention — to confirm].',
       'Hosting request logs: Google Cloud keeps request logs, which include your IP address and browser user-agent, for 30 days.',
     ],
   },

@@ -7,7 +7,7 @@
 //   schema:    Ajv, no coercion, no stripping, no unknown keys (400 body)
 //   handler:   normalise + field rules (400) -> honeypot (201 dummy)
 //              -> per-IP accepted limit (429) -> DB insert (global cap 429 / 500 / 503)
-//              -> notify (<= 2 attempts) -> mark sent/failed -> 201
+//              -> notify by SMTP (<= 2 attempts) -> mark sent/failed -> 201
 // A 12 s deadline bounds the chain; nothing runs after the response is sent (D-4).
 
 import Fastify from 'fastify';
@@ -18,7 +18,7 @@ import { BODY_ERROR, ERROR_BODIES } from './messages.js';
 import { enquiryBodySchema, validateEnquiry } from './validation.js';
 import { resolveClient, hashIp } from './clientIp.js';
 import { SlidingWindowLimiter } from './rateLimit.js';
-import { sendNotification } from './mailer.js';
+import { sendNotification, defaultTransportFactory } from './mailer.js';
 import { DB_QUERY_TIMEOUT_MS } from './db.js';
 import { createLogger, errorClass } from './logger.js';
 
@@ -85,7 +85,7 @@ function rawErrorResponse(status, reason, body) {
  * @param {object} deps
  * @param {ReturnType<import('./config.js').loadConfig>} deps.config
  * @param {{ insertEnquiry: Function, markNotification: Function }} deps.db
- * @param {typeof fetch} [deps.fetchImpl]
+ * @param {(options: object) => {sendMail: Function, close?: Function}} [deps.transportFactory]  SMTP transport factory (nodemailer)
  * @param {ReturnType<typeof createLogger>} [deps.logger]
  * @param {() => number} [deps.now]                wall clock (limiter windows)
  * @param {(ms: number) => Promise<void>} [deps.sleep]
@@ -96,7 +96,7 @@ function rawErrorResponse(status, reason, body) {
 export function buildApp({
   config,
   db,
-  fetchImpl = globalThis.fetch,
+  transportFactory = defaultTransportFactory,
   logger = createLogger(),
   now = Date.now,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -312,7 +312,7 @@ export function buildApp({
     const mail = await sendNotification({
       enquiry,
       config,
-      fetchImpl,
+      transportFactory,
       budget: () => remaining() - DOWNSTREAM_RESERVE_MS - STATUS_UPDATE_TIMEOUT_MS / 2,
     });
     ctx.notifyAttempts = mail.attempts;

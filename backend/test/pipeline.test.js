@@ -2,9 +2,8 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  makeApp, post, validBody, fakeFetch, fakeDb, jsonResponse, hang, dbError, UUID_RE, testConfig,
+  makeApp, post, validBody, fakeTransport, fakeDb, okInfo, smtpError, hang, dbError, UUID_RE, testConfig,
 } from './helpers.js';
-import { RESEND_EMAILS_URL } from '../src/mailer.js';
 import { hashIp } from '../src/clientIp.js';
 import { classifyDbError } from '../src/db.js';
 
@@ -12,7 +11,7 @@ const lastLog = (logger) => logger.entries().filter((e) => e.outcome).at(-1);
 
 describe('AC-12 / AC-16 accepted path', () => {
   it('201 {id}, stores before responding, sends one email, marks sent', async () => {
-    const { app, db, fetchImpl, logger, config } = makeApp();
+    const { app, db, transport, logger, config } = makeApp();
     const res = await post(app, validBody());
     expect(res.statusCode).toBe(201);
     const body = res.json();
@@ -32,7 +31,7 @@ describe('AC-12 / AC-16 accepted path', () => {
     expect(row.ipHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(row)).not.toContain('203.0.113.9');
 
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(1);
+    expect(transport.calls).toHaveLength(1);
     expect(db.updates).toEqual([expect.objectContaining({ id: body.id, status: 'sent', attempts: 1 })]);
     expect(lastLog(logger)).toMatchObject({ outcome: 'accepted', status: 201, enquiryId: body.id, notifyAttempts: 1, xffCount: 2 });
   });
@@ -48,7 +47,7 @@ describe('AC-12 / AC-16 accepted path', () => {
 describe('AC-13 / SR-14 honeypot', () => {
   it('returns 201 with a fresh UUID; stores and sends nothing; logs spam_honeypot', async () => {
     let delayed = 0;
-    const { app, db, fetchImpl, logger } = makeApp({
+    const { app, db, transport, logger } = makeApp({
       appOptions: { sleep: async (ms) => { delayed = ms; }, honeypotDelayMs: () => 400 },
     });
     const r1 = await post(app, validBody({ website: 'http://spam.example' }));
@@ -58,7 +57,7 @@ describe('AC-13 / SR-14 honeypot', () => {
     expect(r1.json().id).not.toBe(r2.json().id);
     expect(delayed).toBe(400);
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
     expect(lastLog(logger)).toMatchObject({ outcome: 'spam_honeypot', status: 201 });
     expect(lastLog(logger).enquiryId).toBeUndefined();
   });
@@ -75,20 +74,20 @@ describe('AC-13 / SR-14 honeypot', () => {
 
 describe('AC-15 rate limits', () => {
   it('(a) attempt limit: the 31st request in 10 min -> 429 before the DB or mail', async () => {
-    const fetchImpl = fakeFetch();
-    const { app, db, logger } = makeApp({ fetchImpl });
+    const transport = fakeTransport();
+    const { app, db, logger } = makeApp({ transport });
     for (let i = 0; i < 30; i += 1) {
       // invalid requests count too
       const r = await post(app, i % 2 ? '{' : validBody({ name: '' }));
       expect(r.statusCode).toBe(400);
     }
-    const calledBefore = fetchImpl.calls.length;
+    const calledBefore = transport.calls.length;
     const r = await post(app, validBody());
     expect(r.statusCode).toBe(429);
     expect(r.json()).toEqual({ error: 'rate_limited' });
     expect(Number(r.headers['retry-after'])).toBeGreaterThan(0);
     expect(Number(r.headers['retry-after'])).toBeLessThanOrEqual(600);
-    expect(fetchImpl.calls.length).toBe(calledBefore);
+    expect(transport.calls.length).toBe(calledBefore);
     expect(db.inserts).toHaveLength(0);
     expect(lastLog(logger).outcome).toBe('rate_limited');
   });
@@ -147,7 +146,7 @@ describe('AC-15 rate limits', () => {
       if (fail) throw dbError('unavailable', 'ECONNREFUSED');
       return insert(...args);
     };
-    const { app } = makeApp({ db, fetchImpl: fakeFetch({ resend: [() => jsonResponse(500, {})] }) });
+    const { app } = makeApp({ db, transport: fakeTransport({ results: [smtpError('ECONNECTION')] }) });
     for (let i = 0; i < 6; i += 1) expect((await post(app, validBody())).statusCode).toBe(503);
     const cap = dbError('global_cap', 'P0429');
     db.insertEnquiry = async () => { throw cap; };
@@ -222,25 +221,25 @@ describe('AC-15 rate limits', () => {
   });
 
   it('(c) DB global cap (P0429) -> 429 + Retry-After, outcome rate_limited_global, no email', async () => {
-    const fetchImpl = fakeFetch();
-    const { app, logger } = makeApp({ fetchImpl, db: fakeDb({ insertError: dbError('global_cap', 'P0429') }) });
+    const transport = fakeTransport();
+    const { app, logger } = makeApp({ transport, db: fakeDb({ insertError: dbError('global_cap', 'P0429') }) });
     const r = await post(app, validBody());
     expect(r.statusCode).toBe(429);
     expect(r.json()).toEqual({ error: 'rate_limited' });
     expect(r.headers['retry-after']).toBe('3600');
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
     expect(lastLog(logger)).toMatchObject({ outcome: 'rate_limited_global', dbCode: 'P0429', severity: 'WARNING' });
   });
 });
 
 describe('AC-16 storage failures', () => {
   it('DB unreachable -> 503, no email, no success', async () => {
-    const fetchImpl = fakeFetch();
-    const { app, logger } = makeApp({ fetchImpl, db: fakeDb({ insertError: dbError('unavailable', 'ECONNREFUSED') }) });
+    const transport = fakeTransport();
+    const { app, logger } = makeApp({ transport, db: fakeDb({ insertError: dbError('unavailable', 'ECONNREFUSED') }) });
     const r = await post(app, validBody());
     expect(r.statusCode).toBe(503);
     expect(r.json()).toEqual({ error: 'unavailable' });
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
     expect(lastLog(logger)).toMatchObject({ outcome: 'error', status: 503, dbCode: 'ECONNREFUSED' });
   });
 
@@ -276,84 +275,105 @@ describe('AC-16 storage failures', () => {
 });
 
 describe('AC-17 / AC-18 notification', () => {
-  it('payload: fixed to/from, single reply_to, text only, Idempotency-Key = id', async () => {
-    const fetchImpl = fakeFetch();
-    const { app, config } = makeApp({ fetchImpl });
+  it('message: fixed To/From, single Reply-To, text only, Message-ID from the id, over verified TLS', async () => {
+    const transport = fakeTransport();
+    const { app, config } = makeApp({ transport });
     const res = await post(app, validBody());
     const id = res.json().id;
-    const [call] = fetchImpl.callsTo(RESEND_EMAILS_URL);
-    expect(call.url).toBe('https://api.resend.com/emails');
-    expect(call.init.redirect).toBe('error');
-    expect(call.init.headers['Idempotency-Key']).toBe(id);
-    expect(call.init.headers.Authorization).toBe(`Bearer ${config.resendApiKey}`);
-    const payload = JSON.parse(call.init.body);
-    expect(Object.keys(payload).sort()).toEqual(['from', 'reply_to', 'subject', 'text', 'to']);
-    expect(payload.to).toEqual(['agent@frontierdeploy.co']);
-    expect(payload.from).toBe('notifications@notify.frontierdeploy.co');
-    expect(payload.reply_to).toBe('asha@example.com');
-    expect(payload.subject).toBe('New enquiry: Asha Rao (Example Bank)');
-    expect(payload.text).toContain(id);
-    expect(payload.text).not.toContain('203.0.113.9');
+    expect(transport.calls).toHaveLength(1);
+    const [{ message, options }] = transport.calls;
+    const { signal, ...fields } = message;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(Object.keys(fields).sort()).toEqual(['from', 'messageId', 'replyTo', 'subject', 'text', 'to']);
+    expect(fields.to).toBe('agent@frontierdeploy.co');
+    expect(fields.from).toBe('agent@frontierdeploy.co');
+    expect(fields.replyTo).toBe('asha@example.com');
+    expect(fields.subject).toBe('New enquiry: Asha Rao (Example Bank)');
+    expect(fields.messageId).toBe(`<${id}@frontierdeploy.co>`);
+    expect(fields.text).toContain(id);
+    expect(fields.text).not.toContain('203.0.113.9');
+    expect(options).toMatchObject({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user: config.smtp.user, pass: config.smtp.password } });
+    expect(options.tls.rejectUnauthorized).toBe(true);
+    expect(options.connectionTimeout).toBeLessThanOrEqual(4500);
   });
 
-  it('first attempt fails (500), second succeeds with the same Idempotency-Key -> sent, 2 attempts', async () => {
-    const fetchImpl = fakeFetch({ resend: [jsonResponse(500, { name: 'internal_server_error' }), jsonResponse(200, { id: 'x' })] });
-    const { app, db, logger } = makeApp({ fetchImpl });
+  it('first attempt fails (connection dropped), second succeeds with the same Message-ID -> sent, 2 attempts', async () => {
+    const transport = fakeTransport({ results: [smtpError('ECONNECTION'), okInfo] });
+    const { app, db, logger } = makeApp({ transport });
     const res = await post(app, validBody());
     expect(res.statusCode).toBe(201);
-    const calls = fetchImpl.callsTo(RESEND_EMAILS_URL);
-    expect(calls).toHaveLength(2);
-    expect(calls[0].init.headers['Idempotency-Key']).toBe(calls[1].init.headers['Idempotency-Key']);
+    expect(transport.calls).toHaveLength(2);
+    expect(transport.calls[0].message.messageId).toBe(transport.calls[1].message.messageId);
     expect(db.updates[0]).toMatchObject({ status: 'sent', attempts: 2 });
     expect(lastLog(logger).outcome).toBe('accepted');
   });
 
-  it('both attempts fail -> still 201, status failed, notify_failed with provider status only', async () => {
-    const fetchImpl = fakeFetch({ resend: [() => jsonResponse(503, { name: 'application_error', message: 'asha@example.com bounced' })] });
-    const { app, db, logger } = makeApp({ fetchImpl });
+  it('both attempts fail -> still 201, status failed, notify_failed with SMTP code only', async () => {
+    const transport = fakeTransport({ results: [() => { throw smtpError('EMESSAGE', 451, '451 4.3.0 asha@example.com temporarily deferred'); }] });
+    const { app, db, logger } = makeApp({ transport });
     const res = await post(app, validBody());
     expect(res.statusCode).toBe(201);
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(2);
+    expect(transport.calls).toHaveLength(2);
     expect(db.updates[0]).toMatchObject({ status: 'failed', attempts: 2 });
     const log = lastLog(logger);
-    expect(log).toMatchObject({ outcome: 'notify_failed', providerStatus: 503, providerError: 'application_error', severity: 'ERROR', notifyAttempts: 2 });
-    expect(logger.text()).not.toContain('bounced');
+    expect(log).toMatchObject({ outcome: 'notify_failed', providerStatus: 451, providerError: 'EMESSAGE', severity: 'ERROR', notifyAttempts: 2 });
+    expect(logger.text()).not.toContain('deferred');
+    expect(logger.text()).not.toContain('asha@example.com');
   });
 
-  it('non-retryable 4xx (422) -> one attempt only', async () => {
-    const fetchImpl = fakeFetch({ resend: [jsonResponse(422, { name: 'validation_error' })] });
-    const { app, db } = makeApp({ fetchImpl });
+  it('Gmail rejects the app password (535 EAUTH) -> one attempt only, no credentials logged', async () => {
+    const transport = fakeTransport({ results: [smtpError('EAUTH', 535, '535-5.7.8 Username and Password not accepted')] });
+    const { app, db, logger, config } = makeApp({ transport });
     await post(app, validBody());
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(1);
+    expect(transport.calls).toHaveLength(1);
     expect(db.updates[0]).toMatchObject({ status: 'failed', attempts: 1 });
+    expect(lastLog(logger)).toMatchObject({ outcome: 'notify_failed', providerStatus: 535, providerError: 'EAUTH' });
+    expect(logger.text()).not.toContain(config.smtp.password);
+    expect(logger.text()).not.toContain('Username and Password');
   });
 
-  it('each attempt times out at 4 s; two attempts fit inside the 12 s deadline', async () => {
-    const fetchImpl = fakeFetch({ resend: [hang()] });
-    const { app, db, logger } = makeApp({ fetchImpl });
+  it('each attempt times out at 4.5 s; two attempts fit inside the 12 s deadline', async () => {
+    const transport = fakeTransport({ results: [hang()] });
+    const { app, db, logger } = makeApp({ transport });
     const t0 = performance.now();
     const res = await post(app, validBody());
     const elapsed = performance.now() - t0;
     expect(res.statusCode).toBe(201);
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(2);
-    expect(elapsed).toBeGreaterThanOrEqual(7800);
+    expect(transport.calls).toHaveLength(2);
+    expect(elapsed).toBeGreaterThanOrEqual(8800);
     expect(elapsed).toBeLessThan(12_000);
+    for (const c of transport.calls) {
+      expect(c.options.connectionTimeout).toBeLessThanOrEqual(4500);
+      expect(c.options.greetingTimeout).toBeLessThanOrEqual(4500);
+      expect(c.options.socketTimeout).toBeLessThanOrEqual(4500);
+    }
     expect(db.updates[0]).toMatchObject({ status: 'failed', attempts: 2 });
     expect(lastLog(logger)).toMatchObject({ outcome: 'notify_failed', providerError: 'timeout' });
   }, 20_000);
 
   it('deadline is honoured with a short configured deadline (no mail attempt if no time left)', async () => {
-    const fetchImpl = fakeFetch();
+    const transport = fakeTransport();
     const db = fakeDb();
     const insert = db.insertEnquiry.bind(db);
     db.insertEnquiry = async (...a) => { await new Promise((r) => setTimeout(r, 400)); return insert(...a); };
-    const { app, logger } = makeApp({ fetchImpl, db, appOptions: { deadlineMs: 2400 } });
+    const { app, logger } = makeApp({ transport, db, appOptions: { deadlineMs: 2400 } });
     const res = await post(app, validBody());
     expect(res.statusCode).toBe(201);
-    expect(fetchImpl.callsTo(RESEND_EMAILS_URL)).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
     expect(db.updates[0]).toMatchObject({ status: 'failed', attempts: 0 });
     expect(lastLog(logger).outcome).toBe('notify_failed');
   });
+
+  it('a short deadline shrinks the per-attempt SMTP timeouts to the remaining budget', async () => {
+    const transport = fakeTransport({ results: [hang()] });
+    const { app, db } = makeApp({ transport, appOptions: { deadlineMs: 5000 } });
+    const t0 = performance.now();
+    const res = await post(app, validBody());
+    expect(res.statusCode).toBe(201);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect(transport.calls[0].options.socketTimeout).toBeLessThan(3100);
+    expect(db.updates[0]).toMatchObject({ status: 'failed' });
+  }, 10_000);
 
   it('status update failure after sending still returns 201 and logs without PII', async () => {
     const { app, logger } = makeApp({ db: fakeDb({ updateError: dbError('unavailable', '57014') }) });
@@ -363,27 +383,27 @@ describe('AC-17 / AC-18 notification', () => {
   });
 
   it('no work runs after the response is sent (D-4)', async () => {
-    const fetchImpl = fakeFetch({ resend: [() => jsonResponse(500, {})] });
-    const { app } = makeApp({ fetchImpl });
+    const transport = fakeTransport({ results: [smtpError('ECONNECTION')] });
+    const { app } = makeApp({ transport });
     await post(app, validBody());
-    const n = fetchImpl.calls.length;
+    const n = transport.calls.length;
     await new Promise((r) => setTimeout(r, 300));
-    expect(fetchImpl.calls.length).toBe(n);
+    expect(transport.calls.length).toBe(n);
   });
 });
 
 describe('SR-9 processing order', () => {
   it('insert -> mail -> status update, in that order', async () => {
     const order = [];
-    const fetchImpl = fakeFetch({
-      resend: [() => { order.push('mail'); return jsonResponse(200, {}); }],
+    const transport = fakeTransport({
+      results: [(message) => { order.push('mail'); return okInfo(message); }],
     });
     const db = fakeDb();
     const insert = db.insertEnquiry.bind(db);
     db.insertEnquiry = async (...a) => { order.push('insert'); return insert(...a); };
     const update = db.markNotification.bind(db);
     db.markNotification = async (...a) => { order.push('update'); return update(...a); };
-    const { app } = makeApp({ fetchImpl, db });
+    const { app } = makeApp({ transport, db });
     await post(app, validBody());
     expect(order).toEqual(['insert', 'mail', 'update']);
   });

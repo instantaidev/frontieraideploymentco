@@ -53,14 +53,21 @@ jobs:
       DEPLOYER_SA: ${{ vars.GCP_BACKEND_DEPLOYER_SA }}
       RUNTIME_SA: ${{ vars.GCP_BACKEND_RUNTIME_SA }}
       GLOBAL_DAILY_CAP: ${{ vars.GLOBAL_DAILY_CAP }}
-      NOTIFY_FROM: ${{ vars.BACKEND_NOTIFY_FROM }}
+      # Gmail (Google Workspace) mailbox the backend authenticates as over
+      # SMTPS (smtp.gmail.com:465, app password from Secret Manager). Gmail
+      # rewrites a From that is not the authenticated user, so NOTIFY_FROM is
+      # set to this same address below; there is no separate From variable.
+      # Cloud Run egress to smtp.gmail.com:465 is allowed (only port 25 is blocked).
+      SMTP_USER: ${{ vars.BACKEND_SMTP_USER }}
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: "465"
       # Project API URL (not a secret): https://<project-ref>.supabase.co
       SUPABASE_URL: ${{ vars.BACKEND_SUPABASE_URL }}
       # Secret Manager versions mounted by this deploy (SR-48: pinned, never
       # "latest"). A rotation is a reviewed commit that bumps a number here,
       # which also redeploys. Only names and numbers; no secret is in GitHub.
       SECRET_VERSION_SUPABASE_KEY: "1"
-      SECRET_VERSION_RESEND: "1"
+      SECRET_VERSION_SMTP_PASSWORD: "1"
       SECRET_VERSION_IPHASH: "1"
       EXPECTED_INGRESS: internal-and-cloud-load-balancing
     steps:
@@ -69,14 +76,15 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          for v in PROJECT_ID REGION AR_REPOSITORY WIF_PROVIDER DEPLOYER_SA RUNTIME_SA GLOBAL_DAILY_CAP NOTIFY_FROM SUPABASE_URL; do
+          for v in PROJECT_ID REGION AR_REPOSITORY WIF_PROVIDER DEPLOYER_SA RUNTIME_SA GLOBAL_DAILY_CAP SMTP_USER SUPABASE_URL; do
             if [ -z "${!v}" ]; then echo "::error::${v} is empty (repo variable not set)"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || exit 1
           [[ "$GLOBAL_DAILY_CAP" =~ ^[1-9][0-9]{0,5}$ ]] \
             || { echo "::error::GLOBAL_DAILY_CAP must be a positive integer"; exit 1; }
-          [[ "$NOTIFY_FROM" =~ ^[a-z0-9._+-]+@([a-z0-9-]+\.)*frontierdeploy\.co$ ]] \
-            || { echo "::error::BACKEND_NOTIFY_FROM must be a bare address on frontierdeploy.co"; exit 1; }
+          # The Workspace mailbox itself (agent@frontierdeploy.co), not a subdomain.
+          [[ "$SMTP_USER" =~ ^[a-z0-9._+-]+@frontierdeploy\.co$ ]] \
+            || { echo "::error::BACKEND_SMTP_USER must be a bare @frontierdeploy.co address"; exit 1; }
           [[ "$SUPABASE_URL" =~ ^https://[a-z0-9]{20}\.supabase\.co$ ]] \
             || { echo "::error::BACKEND_SUPABASE_URL must be https://<project-ref>.supabase.co (no path or trailing slash)"; exit 1; }
           [[ "$RUNTIME_SA" =~ ^[a-z0-9-]+@${PROJECT_ID}\.iam\.gserviceaccount\.com$ ]] \
@@ -84,10 +92,10 @@ jobs:
           if [ "$RUNTIME_SA" = "$DEPLOYER_SA" ]; then
             echo "::error::runtime SA and deployer SA must differ"; exit 1
           fi
-          for n in "$SECRET_VERSION_SUPABASE_KEY" "$SECRET_VERSION_RESEND" "$SECRET_VERSION_IPHASH"; do
+          for n in "$SECRET_VERSION_SUPABASE_KEY" "$SECRET_VERSION_SMTP_PASSWORD" "$SECRET_VERSION_IPHASH"; do
             [[ "$n" =~ ^[1-9][0-9]*$ ]] || { echo "::error::secret versions must be pinned numbers"; exit 1; }
           done
-          echo "Config OK: cap=${GLOBAL_DAILY_CAP}, from=${NOTIFY_FROM}, runtime=${RUNTIME_SA}, supabase=${SUPABASE_URL}"
+          echo "Config OK: cap=${GLOBAL_DAILY_CAP}, smtp=${SMTP_USER}@${SMTP_HOST}:${SMTP_PORT}, runtime=${RUNTIME_SA}, supabase=${SUPABASE_URL}"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -185,8 +193,8 @@ jobs:
             --cpu 1 --memory 512Mi --cpu-throttling \
             --concurrency 40 --timeout 30 \
             --min-instances 0 --max-instances 3 \
-            --set-secrets "SUPABASE_SERVICE_ROLE_KEY=api-supabase-key:${SECRET_VERSION_SUPABASE_KEY},RESEND_API_KEY=api-resend-key:${SECRET_VERSION_RESEND},IP_HASH_KEY=api-iphash-key:${SECRET_VERSION_IPHASH}" \
-            --set-env-vars "NODE_ENV=production,GLOBAL_DAILY_CAP=${GLOBAL_DAILY_CAP},NOTIFY_FROM=${NOTIFY_FROM},APP_VERSION=${GITHUB_SHA},SUPABASE_URL=${SUPABASE_URL}" \
+            --set-secrets "SUPABASE_SERVICE_ROLE_KEY=api-supabase-key:${SECRET_VERSION_SUPABASE_KEY},SMTP_PASSWORD=api-smtp-password:${SECRET_VERSION_SMTP_PASSWORD},IP_HASH_KEY=api-iphash-key:${SECRET_VERSION_IPHASH}" \
+            --set-env-vars "NODE_ENV=production,GLOBAL_DAILY_CAP=${GLOBAL_DAILY_CAP},SMTP_HOST=${SMTP_HOST},SMTP_PORT=${SMTP_PORT},SMTP_USER=${SMTP_USER},NOTIFY_FROM=${SMTP_USER},APP_VERSION=${GITHUB_SHA},SUPABASE_URL=${SUPABASE_URL}" \
             --quiet
 
       # SR-59 / AC-20 drift check: the live service must have exactly the
@@ -204,7 +212,11 @@ jobs:
           check "max instances" "$(jq -r '.spec.template.metadata.annotations["autoscaling.knative.dev/maxScale"] // ""' <<<"$svc")" "3"
           check image "$(jq -r '.spec.template.spec.containers[0].image' <<<"$svc")" "$IMAGE_REF"
           check "unpinned secret refs" "$(jq -r '[.spec.template.spec.containers[0].env[]? | select(.valueFrom.secretKeyRef) | select(.valueFrom.secretKeyRef.key == "latest")] | length' <<<"$svc")" "0"
-          check "mounted secrets" "$(jq -r '[.spec.template.spec.containers[0].env[]? | select(.valueFrom.secretKeyRef) | .name] | sort | join(",")' <<<"$svc")" "IP_HASH_KEY,RESEND_API_KEY,SUPABASE_SERVICE_ROLE_KEY"
+          check "mounted secrets" "$(jq -r '[.spec.template.spec.containers[0].env[]? | select(.valueFrom.secretKeyRef) | .name] | sort | join(",")' <<<"$svc")" "IP_HASH_KEY,SMTP_PASSWORD,SUPABASE_SERVICE_ROLE_KEY"
+          envval() { jq -r --arg n "$1" '[.spec.template.spec.containers[0].env[]? | select(.name == $n) | .value // ""] | .[0] // ""' <<<"$svc"; }
+          check "SMTP host:port" "$(envval SMTP_HOST):$(envval SMTP_PORT)" "${SMTP_HOST}:${SMTP_PORT}"
+          check "SMTP user" "$(envval SMTP_USER)" "$SMTP_USER"
+          check "NOTIFY_FROM" "$(envval NOTIFY_FROM)" "$SMTP_USER"
           check "serving revision" "$(jq -r '[.status.traffic[]? | select((.percent // 0) == 100)] | .[0].revisionName // ""' <<<"$svc")" "$(jq -r '.status.latestReadyRevisionName' <<<"$svc")"
           if [ "$(jq -r '.metadata.annotations["run.googleapis.com/default-url-disabled"] // "false"' <<<"$svc")" = "true" ]; then
             echo "ok  default run.app URL disabled"

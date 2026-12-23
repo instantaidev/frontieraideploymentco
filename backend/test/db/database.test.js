@@ -21,7 +21,7 @@ import { createDb } from '../../src/db.js';
 import { buildApp } from '../../src/app.js';
 import { verifyGlobalCap } from '../../src/server.js';
 import { loadConfig } from '../../src/config.js';
-import { testConfig, fakeFetch, captureLogger, validBody, post, TEST_ENV } from '../helpers.js';
+import { testConfig, fakeTransport, captureLogger, validBody, post, TEST_ENV } from '../helpers.js';
 
 const TEST_DOMAIN = 'dbtest.example';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -425,15 +425,15 @@ describe.skipIf(Boolean(skipReason))('local Supabase: public.enquiries via the D
 
         const config = testConfig({ GLOBAL_DAILY_CAP: String(n + 1) });
         const logger = captureLogger();
-        const fetchImpl = fakeFetch();
-        const app = buildApp({ config, db, fetchImpl, logger, sleep: async () => {}, honeypotDelayMs: () => 0 });
+        const transport = fakeTransport();
+        const app = buildApp({ config, db, transportFactory: transport, logger, sleep: async () => {}, honeypotDelayMs: () => 0 });
         try {
           const res = await post(app, validBody({ email: testEmail() }));
           expect(res.statusCode).toBe(429);
           expect(res.json()).toEqual({ error: 'rate_limited' });
           expect(res.headers['retry-after']).toBe('3600');
           expect(logger.entries().at(-1)).toMatchObject({ outcome: 'rate_limited_global', dbCode: 'P0429' });
-          expect(fetchImpl.calls.filter((c) => c.url.includes('resend'))).toHaveLength(0);
+          expect(transport.calls).toHaveLength(0);
           await expect(verifyGlobalCap(config, db)).resolves.toBe(n + 1);
           await expect(verifyGlobalCap(testConfig({ GLOBAL_DAILY_CAP: String(n + 50) }), db)).rejects.toThrow();
         } finally {
@@ -455,7 +455,7 @@ describe.skipIf(Boolean(skipReason))('local Supabase: public.enquiries via the D
   describe('AC-16 end to end through the API with the real database', () => {
     it('201, row stored as pending->sent, received_at from the DB, ip_hash only', async () => {
       const db = serviceDb(S.secretKey ?? S.serviceJwt);
-      const app = buildApp({ config: testConfig(), db, fetchImpl: fakeFetch(), logger: captureLogger(), sleep: async () => {}, honeypotDelayMs: () => 0 });
+      const app = buildApp({ config: testConfig(), db, transportFactory: fakeTransport(), logger: captureLogger(), sleep: async () => {}, honeypotDelayMs: () => 0 });
       const email = testEmail();
       try {
         const res = await post(app, validBody({ email, company: '' }));
@@ -474,14 +474,14 @@ describe.skipIf(Boolean(skipReason))('local Supabase: public.enquiries via the D
 
     it('Supabase unreachable -> 503 unavailable, nothing sent', async () => {
       const db = createDb({ url: 'http://127.0.0.1:1', serviceRoleKey: S.serviceJwt });
-      const fetchImpl = fakeFetch();
+      const transport = fakeTransport();
       const logger = captureLogger();
-      const app = buildApp({ config: testConfig(), db, fetchImpl, logger, sleep: async () => {}, honeypotDelayMs: () => 0 });
+      const app = buildApp({ config: testConfig(), db, transportFactory: transport, logger, sleep: async () => {}, honeypotDelayMs: () => 0 });
       try {
         const res = await post(app, validBody({ email: testEmail() }));
         expect(res.statusCode).toBe(503);
         expect(res.json()).toEqual({ error: 'unavailable' });
-        expect(fetchImpl.calls.filter((c) => c.url.includes('resend'))).toHaveLength(0);
+        expect(transport.calls).toHaveLength(0);
         expect(logger.text()).not.toContain(S.serviceJwt);
       } finally {
         await app.close();

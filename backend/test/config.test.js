@@ -1,5 +1,5 @@
 // AC-15c (GLOBAL_DAILY_CAP), AC-21 / SR-49 (startup checks),
-// SR-2 (production origins), SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY, server startup.
+// SR-2 (production origins), SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY, SMTP_*, server startup.
 
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -20,9 +20,9 @@ const PROD_ENV = Object.freeze({
   NODE_ENV: 'production',
   SUPABASE_URL: 'https://fakeprojectref.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_FAKE_TEST_KEY_NOT_REAL_0000',
-  RESEND_API_KEY: 're_FAKE_TEST_KEY_NOT_REAL_000',
+  SMTP_USER: 'agent@frontierdeploy.co',
+  SMTP_PASSWORD: 'fakeappnotrealpw',
   IP_HASH_KEY: 'FAKE_TEST_IP_HASH_KEY_NOT_REAL_0123456789',
-  NOTIFY_FROM: 'notifications@notify.frontierdeploy.co',
   GLOBAL_DAILY_CAP: '90',
 });
 
@@ -32,7 +32,7 @@ const names = (env) => {
     return [];
   } catch (e) {
     expect(e).toBeInstanceOf(ConfigError);
-    expect(e.message).not.toMatch(/FAKE|re_|sb_secret|eyJ|supabase\.co/); // names only, never values
+    expect(e.message).not.toMatch(/FAKE|fakeapp|sb_secret|eyJ|supabase\.co|@/); // names only, never values
     return e.names;
   }
 };
@@ -44,10 +44,13 @@ describe('production startup checks', () => {
     expect(c.allowedOrigins).toEqual(['https://frontierdeploy.co', 'https://www.frontierdeploy.co']);
     expect(c.supabase).toEqual({ url: 'https://fakeprojectref.supabase.co', serviceRoleKey: PROD_ENV.SUPABASE_SERVICE_ROLE_KEY });
     expect(c.notifyTo).toBe('agent@frontierdeploy.co');
+    expect(c.notifyFrom).toBe('agent@frontierdeploy.co'); // defaults to SMTP_USER
+    expect(c.smtp).toEqual({ host: 'smtp.gmail.com', port: 465, mode: 'implicit', user: 'agent@frontierdeploy.co', password: 'fakeappnotrealpw' });
+    expect(c).not.toHaveProperty('resendApiKey');
     expect(c.port).toBe(8080);
   });
 
-  it.each(['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'RESEND_API_KEY', 'IP_HASH_KEY', 'NOTIFY_FROM', 'GLOBAL_DAILY_CAP'])(
+  it.each(['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SMTP_USER', 'SMTP_PASSWORD', 'IP_HASH_KEY', 'GLOBAL_DAILY_CAP'])(
     'missing %s -> refuses to start', (k) => {
       expect(names({ ...PROD_ENV, [k]: undefined })).toContain(k);
       expect(names({ ...PROD_ENV, [k]: '   ' })).toContain(k);
@@ -68,20 +71,20 @@ describe('production startup checks', () => {
     }
     env.NODE_ENV = 'production';
     const bad = names(env);
-    for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'RESEND_API_KEY', 'IP_HASH_KEY']) expect(bad).toContain(k);
+    for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SMTP_PASSWORD', 'IP_HASH_KEY']) expect(bad).toContain(k);
   });
 
   it('NOTIFY_FROM must be on the frontierdeploy.co domain in production', () => {
     expect(names({ ...PROD_ENV, NOTIFY_FROM: 'x@gmail.com' })).toEqual(['NOTIFY_FROM']);
-    expect(names({ ...PROD_ENV, NOTIFY_FROM: 'Name <x@notify.frontierdeploy.co>' })).toEqual(['NOTIFY_FROM']);
+    expect(names({ ...PROD_ENV, NOTIFY_FROM: 'Name <x@frontierdeploy.co>' })).toEqual(['NOTIFY_FROM']);
   });
 
   it('IP_HASH_KEY shorter than 32 chars is refused', () => {
     expect(names({ ...PROD_ENV, IP_HASH_KEY: 'short' })).toEqual(['IP_HASH_KEY']);
   });
 
-  it('Resend key must look like a Resend key in production', () => {
-    expect(names({ ...PROD_ENV, RESEND_API_KEY: 'sk_live_whatever_1234567890' })).toEqual(['RESEND_API_KEY']);
+  it('RESEND_API_KEY is no longer read', () => {
+    expect(loadConfig({ ...PROD_ENV, RESEND_API_KEY: 'whatever' })).not.toHaveProperty('resendApiKey');
   });
 
   it('non-production allows http://localhost:5173 (SR-2)', () => {
@@ -97,6 +100,70 @@ describe('production startup checks', () => {
     expect(loadConfig({ ...TEST_ENV, PORT: '9090' }).port).toBe(9090);
     expect(names({ ...TEST_ENV, PORT: '99999' })).toEqual(['PORT']);
     expect(names({ ...TEST_ENV, XFF_CLIENT_HOP_FROM_RIGHT: '0' })).toEqual(['XFF_CLIENT_HOP_FROM_RIGHT']);
+  });
+});
+
+describe('SMTP_* (Gmail / Google Workspace)', () => {
+  it('defaults: smtp.gmail.com:465 implicit TLS, NOTIFY_FROM = SMTP_USER, NOTIFY_TO = agent@', () => {
+    const c = loadConfig(PROD_ENV);
+    expect(c.smtp.host).toBe('smtp.gmail.com');
+    expect(c.smtp.port).toBe(465);
+    expect(c.smtp.mode).toBe('implicit');
+    expect(c.notifyFrom).toBe('agent@frontierdeploy.co');
+    expect(c.notifyTo).toBe('agent@frontierdeploy.co');
+  });
+
+  it('587 selects STARTTLS (TLS required); a verified alias may be NOTIFY_FROM', () => {
+    const c = loadConfig({ ...PROD_ENV, SMTP_PORT: '587', NOTIFY_FROM: 'hello@frontierdeploy.co' });
+    expect(c.smtp.mode).toBe('starttls');
+    expect(c.notifyFrom).toBe('hello@frontierdeploy.co');
+  });
+
+  it('a Google app password shown in four groups is accepted without the spaces', () => {
+    expect(loadConfig({ ...PROD_ENV, SMTP_PASSWORD: 'abcd efgh ijkl mnop' }).smtp.password).toBe('abcdefghijklmnop');
+  });
+
+  it.each([
+    ['SMTP_HOST', 'localhost'], ['SMTP_HOST', '127.0.0.1'], ['SMTP_HOST', 'host.docker.internal'],
+    ['SMTP_HOST', '10.0.0.5'], ['SMTP_HOST', 'smtp.gmail.com:465'], ['SMTP_HOST', 'smtp gmail com'],
+    ['SMTP_HOST', 'smtp.gmail.com\r\nX: y'], ['SMTP_HOST', 'mail.localhost'],
+    ['SMTP_PORT', '25'], ['SMTP_PORT', '54325'], ['SMTP_PORT', '2525'], ['SMTP_PORT', 'abc'], ['SMTP_PORT', '0'],
+    ['SMTP_USER', 'agent@gmail.com'], ['SMTP_USER', 'agent@notify.frontierdeploy.co'], ['SMTP_USER', 'agent@frontierdeploy.co.evil.test'],
+    ['SMTP_USER', 'not-an-email'], ['SMTP_USER', ''],
+    ['SMTP_PASSWORD', ''], ['SMTP_PASSWORD', 'short'], ['SMTP_PASSWORD', 'dummy-gmail-app-password'],
+    ['SMTP_PASSWORD', 'changemechangeme'], ['SMTP_PASSWORD', 'placeholder-app-password'], ['SMTP_PASSWORD', 'example example example'],
+  ])('production refuses %s=%j', (k, v) => {
+    expect(names({ ...PROD_ENV, [k]: v })).toContain(k);
+    expect(names({ ...PROD_ENV, [k]: v }).every((n) => n.startsWith('SMTP_') || n === 'NOTIFY_FROM')).toBe(true);
+  });
+
+  it.each(['127.0.0.1', 'localhost', 'host.docker.internal'])('development allows plain SMTP without auth to %s (Mailpit)', (host) => {
+    const c = loadConfig({ ...TEST_ENV, NODE_ENV: 'development', SMTP_HOST: host, SMTP_PORT: '54325', SMTP_PASSWORD: '' });
+    expect(c.smtp).toMatchObject({ host, port: 54325, mode: 'plain', user: 'agent@frontierdeploy.co' });
+    expect(c.smtp.password).toBeUndefined();
+    expect(c.notifyFrom).toBe('agent@frontierdeploy.co');
+  });
+
+  it('development refuses plain SMTP to a remote host and TLS relays without credentials', () => {
+    expect(names({ ...TEST_ENV, SMTP_HOST: 'smtp.gmail.com', SMTP_PORT: '25' })).toEqual(['SMTP_PORT']);
+    expect(names({ ...TEST_ENV, SMTP_HOST: '192.0.2.10', SMTP_PORT: '465' })).toEqual(['SMTP_HOST']);
+    expect(names({ ...TEST_ENV, SMTP_PASSWORD: '' })).toEqual(['SMTP_PASSWORD']);
+    expect(names({ ...TEST_ENV, SMTP_USER: '', NOTIFY_FROM: 'agent@frontierdeploy.co' })).toEqual(['SMTP_USER']);
+  });
+
+  it('NOTIFY_FROM has no default without SMTP_USER', () => {
+    expect(names({ ...TEST_ENV, NODE_ENV: 'development', SMTP_HOST: '127.0.0.1', SMTP_PORT: '54325', SMTP_USER: '', SMTP_PASSWORD: '', NOTIFY_FROM: '' }))
+      .toEqual(['NOTIFY_FROM']);
+  });
+
+  it('config errors never contain the SMTP password or user', () => {
+    try {
+      loadConfig({ ...PROD_ENV, SMTP_USER: 'x@gmail.com', SMTP_PASSWORD: 'dummyverysecretvalue' });
+      throw new Error('should not load');
+    } catch (e) {
+      expect(e.names.sort()).toEqual(['NOTIFY_FROM', 'SMTP_PASSWORD', 'SMTP_USER']); // NOTIFY_FROM defaults to SMTP_USER
+      expect(e.message).not.toMatch(/verysecret|gmail/);
+    }
   });
 });
 
@@ -185,13 +252,13 @@ describe('AC-15c startup cap check', () => {
     const exit = vi.fn();
     const onSpy = vi.spyOn(process, 'on').mockImplementation(() => process);
     try {
-      await main({ env: { ...PROD_ENV, RESEND_API_KEY: 'sk_live_whatever_1234567890' }, logger, exit });
+      await main({ env: { ...PROD_ENV, SMTP_PASSWORD: 'changeme-sk_live_whatever_1234567890' }, logger, exit });
     } finally {
       onSpy.mockRestore();
     }
     expect(exit).toHaveBeenCalledWith(1);
     const [entry] = logger.entries();
-    expect(entry).toMatchObject({ severity: 'CRITICAL', event: 'config_invalid', configErrors: ['RESEND_API_KEY'] });
+    expect(entry).toMatchObject({ severity: 'CRITICAL', event: 'config_invalid', configErrors: ['SMTP_PASSWORD'] });
     expect(logger.text()).not.toContain('sk_live');
   });
 

@@ -3,19 +3,22 @@
 // local stack's API URL and service_role key (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
 // from the environment, as CI exports them; otherwise read from `supabase status -o json`).
 //
-// The backend has no setting to override the Resend URL (it is a constant,
-// SR-39). The harness therefore uses the same seam the backend's own tests
-// use, buildApp({ fetchImpl }), and passes a fetch that rewrites ONLY that
-// constant URL to a local mock HTTP server in this process; Supabase requests go to the
-// real local stack untouched. Everything else (validation, Origin check, limits, DB insert
-// via the Data API, mail payload building, status update) is production code.
+// Mail: the backend sends the team notification over SMTP (nodemailer). The harness
+// starts an in-process SMTP sink (./smtp-sink.mjs, no dependency, plain TCP on
+// 127.0.0.1) and points the backend at it through its normal config
+// (SMTP_HOST/SMTP_PORT, NODE_ENV=development, which allows plain SMTP to local
+// hosts). No injected transport: the backend's real nodemailer transport runs.
+// Mailpit is not used because CI starts Supabase with `-x ...,mailpit,...`.
+// Everything else (validation, Origin check, limits, DB insert via the Data API,
+// message building, status update) is production code.
 //
 // Origin: see "Front door" below.
 //
 // Control endpoint (test-only, 127.0.0.1): http://127.0.0.1:${QA_CONTROL_PORT}
-//   GET  /emails              -> JSON list of mail payloads received by the mock
-//   POST /mode {resend}
-//        resend: 'ok' | 'fail'
+//   GET  /emails              -> JSON list of messages the sink received (parsed)
+//   GET  /smtp                -> { connections, mode }
+//   POST /mode {smtp}
+//        smtp: 'ok' | 'fail' (421 greeting + close) | 'reject' (451 after DATA) | 'close'
 //
 // The admin DB URL (postgres superuser on the local stack) is used only to delete the
 // rows this run created in public.enquiries on shutdown.
@@ -26,6 +29,7 @@ import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { startSmtpSink } from './smtp-sink.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const backendDir = resolve(here, '..', '..', '..', 'backend')
@@ -37,7 +41,6 @@ const { loadConfig } = await imp('config.js')
 const { createDb } = await imp('db.js')
 const { buildApp } = await imp('app.js')
 const { createLogger } = await imp('logger.js')
-const { RESEND_EMAILS_URL } = await imp('mailer.js')
 
 const PORT = Number(process.env.QA_BACKEND_PORT || 18080)
 const CONTROL_PORT = Number(process.env.QA_CONTROL_PORT || 18099)
@@ -72,8 +75,6 @@ function supabaseCredentials() {
   return { url, key }
 }
 
-const state = { resend: 'ok', emails: [] }
-
 const readBody = (req) =>
   new Promise((res, rej) => {
     const chunks = []
@@ -87,34 +88,7 @@ const sendJson = (res, status, body) => {
   res.end(JSON.stringify(body))
 }
 
-// --- Mock providers (real HTTP, so the backend's fetch/readCapped path runs).
-const mock = http.createServer(async (req, res) => {
-  const body = await readBody(req)
-  if (req.url === '/emails') {
-    let parsed
-    try {
-      parsed = JSON.parse(body)
-    } catch {
-      parsed = null
-    }
-    state.emails.push({
-      payload: parsed,
-      idempotencyKey: req.headers['idempotency-key'],
-      authorization: req.headers.authorization ? 'present' : 'missing',
-    })
-    if (state.resend === 'fail') return sendJson(res, 500, { name: 'internal_server_error' })
-    return sendJson(res, 200, { id: `mock-${state.emails.length}` })
-  }
-  sendJson(res, 404, {})
-})
-await new Promise((r) => mock.listen(0, '127.0.0.1', r))
-const mockBase = `http://127.0.0.1:${mock.address().port}`
-
-const realFetch = globalThis.fetch
-const harnessFetch = (url, init) => {
-  if (url === RESEND_EMAILS_URL) return realFetch(`${mockBase}/emails`, init)
-  return Promise.reject(new Error(`e2e harness: unexpected outbound URL ${url}`))
-}
+const sink = await startSmtpSink()
 
 const supabase = supabaseCredentials()
 const admin = new pg.Client({ connectionString: ADMIN_URL })
@@ -125,7 +99,10 @@ const config = loadConfig({
   PORT: String(PORT),
   SUPABASE_URL: supabase.url,
   SUPABASE_SERVICE_ROLE_KEY: supabase.key,
-  RESEND_API_KEY: 're_local_e2e_mock_only_000000',
+  SMTP_HOST: '127.0.0.1',
+  SMTP_PORT: String(sink.port),
+  SMTP_USER: 'qa-e2e@frontierdeploy.co',
+  SMTP_PASSWORD: 'qa-e2e-sink-only',
   IP_HASH_KEY: randomBytes(32).toString('base64url'),
   NOTIFY_FROM: 'notifications@notify.frontierdeploy.co',
   NOTIFY_TO: 'agent@frontierdeploy.co',
@@ -138,7 +115,7 @@ const logger = createLogger((line) => {
   process.stdout.write(line)
 })
 const db = createDb(config.supabase)
-const app = buildApp({ config, db, logger, fetchImpl: harnessFetch })
+const app = buildApp({ config, db, logger })
 await app.listen({ host: '127.0.0.1', port: 0 })
 const appPort = app.server.address().port
 
@@ -169,13 +146,16 @@ const front = http.createServer((req, res) => {
 await new Promise((r) => front.listen(PORT, '127.0.0.1', r))
 
 const control = http.createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/emails') return sendJson(res, 200, state.emails)
+  if (req.method === 'GET' && req.url === '/emails') {
+    return sendJson(res, 200, sink.messages.map(({ raw, ...m }) => ({ ...m, rawLength: raw.length })))
+  }
+  if (req.method === 'GET' && req.url === '/smtp') return sendJson(res, 200, { connections: sink.connections, mode: sink.mode })
   if (req.method === 'GET' && req.url === '/logs') return sendJson(res, 200, logLines)
   if (req.method === 'GET' && req.url === '/healthz') return sendJson(res, 200, { ok: true })
   if (req.method === 'POST' && req.url === '/mode') {
     const body = JSON.parse((await readBody(req)) || '{}')
-    if (body.resend) state.resend = body.resend
-    return sendJson(res, 200, { resend: state.resend })
+    if (['ok', 'fail', 'reject', 'close'].includes(body.smtp)) sink.mode = body.smtp
+    return sendJson(res, 200, { smtp: sink.mode })
   }
   sendJson(res, 404, {})
 })
@@ -193,7 +173,7 @@ async function shutdown() {
     await admin.query('delete from public.enquiries where email like $1', [`%@${E2E_EMAIL_DOMAIN}`])
     await admin.end()
   } finally {
-    mock.close()
+    sink.server.close()
     control.close()
     process.exit(0)
   }

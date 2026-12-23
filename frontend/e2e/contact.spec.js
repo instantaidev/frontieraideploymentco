@@ -1,9 +1,12 @@
 // Contact form end to end: real browser -> vite preview /api proxy -> real
-// backend app -> local Supabase (supabase-js, service_role) -> mock Resend.
+// backend app -> local Supabase (supabase-js, service_role) -> in-process SMTP sink
+// (e2e/support/smtp-sink.mjs) via the backend's real nodemailer transport.
 import {
   backendLogs,
   dbRows,
   emails,
+  emailsFor,
+  smtpStats,
   expect,
   fillForm,
   setMode,
@@ -18,7 +21,7 @@ const statusRegion = (page) => page.locator('.contact-feedback [role="status"]')
 const alertRegion = (page) => page.locator('.contact-feedback [role="alert"]')
 
 test.beforeEach(async () => {
-  await setMode({ resend: 'ok' })
+  await setMode({ smtp: 'ok' })
 })
 
 test.describe('happy path', () => {
@@ -75,20 +78,33 @@ test.describe('happy path', () => {
     expect(row.ip_hash).not.toContain(xff.split(',')[0])
     expect(row.notified_at).not.toBeNull()
 
-    // AC-17: one email to the team, Reply-To the submitter, plain text, Idempotency-Key = id
-    const mail = (await emails()).filter((m) => m.idempotencyKey === id)
+    // AC-17: one email to the team, Reply-To the submitter, plain text, no extra recipients
+    const mail = await emailsFor(id)
     expect(mail).toHaveLength(1)
-    const p = mail[0].payload
-    expect(p.to).toEqual(['agent@frontierdeploy.co'])
-    expect(p.reply_to).toBe(v.email)
-    expect(p.from).toBe('notifications@notify.frontierdeploy.co')
-    expect(p.subject).toBe(`New enquiry: ${v.name} (${v.company})`)
-    expect(p.html).toBeUndefined()
-    expect(p.cc).toBeUndefined()
-    expect(p.bcc).toBeUndefined()
-    expect(p.text).toMatch(/^Unverified website submission/)
-    expect(p.text).toContain(id)
-    expect(p.text).not.toContain(row.ip_hash)
+    const m = mail[0]
+    expect(m.accepted).toBe(true)
+    // SMTP envelope: the only recipient is the fixed team address, never the submitter
+    expect(m.envelope.rcpt).toEqual(['agent@frontierdeploy.co'])
+    expect(m.envelope.from).toBe('notifications@notify.frontierdeploy.co')
+    expect(m.envelope.auth).toBe('present')
+    // Headers: exactly one of each, no Cc/Bcc
+    const count = (n) => m.headerNames.filter((h) => h === n).length
+    for (const n of ['from', 'to', 'reply-to', 'subject']) expect(count(n), n).toBe(1)
+    expect(m.cc).toEqual([])
+    expect(m.bcc).toEqual([])
+    expect(m.to[0]).toMatch(/^(<)?agent@frontierdeploy\.co(>)?$/)
+    expect(m.from[0]).toContain('notifications@notify.frontierdeploy.co')
+    expect(m.replyTo[0]).toMatch(new RegExp(`^<?${v.email.replace(/[.+]/g, '\\$&')}>?$`))
+    expect(m.subject).toBe(`New enquiry: ${v.name} (${v.company})`)
+    // Message-ID derived from the enquiry id (retries collapse to one message)
+    expect(m.messageId).toBe(`<${id}@frontierdeploy.co>`)
+    // Plain text only: single text/plain part, no HTML alternative
+    expect(m.contentType).toMatch(/^text\/plain\b/i)
+    expect(m.text).not.toMatch(/<html|Content-Type: text\/html/i)
+    expect(m.text).toMatch(/^Unverified website submission/)
+    expect(m.text).toContain(id)
+    expect(m.text).toContain(v.workflow)
+    expect(m.text).not.toContain(row.ip_hash)
 
     // AC-S9: no third-party hosts at all (so no Supabase); only our origin
     const external = [...new Set(hosts)].filter((h) => !h.startsWith('localhost'))
@@ -103,24 +119,97 @@ test.describe('happy path', () => {
     expect(pageErrors).toEqual([])
   })
 
-  test('AC-18: notification fails twice -> still 201 + success, row marked failed after 2 attempts', async ({
-    page,
-    apiRequests,
+  const failLabel = { fail: 'refuses at greeting (421)', close: 'drops the connection', reject: 'rejects after DATA (451)' }
+  for (const mode of ['fail', 'close', 'reject']) {
+    test(`AC-18: SMTP ${failLabel[mode]} -> still 201 + success, row marked failed`, async ({
+      page,
+      apiRequests,
+    }) => {
+      await setMode({ smtp: mode })
+      const before = await smtpStats()
+      const v = validValues(`notify${mode}`)
+      await page.goto('/#contact')
+      await fillForm(page, v)
+      const responseP = page.waitForResponse((r) => r.url().endsWith('/api/enquiries'))
+      await button(page).click()
+      expect((await responseP).status()).toBe(201)
+      await expect(statusRegion(page)).toHaveText(SUCCESS)
+      const [row] = await dbRows(v.email)
+      expect(row.notification_status).toBe('failed')
+      expect(row.notified_at).toBeNull()
+      // Transient failure: retried, bounded at 2 attempts, each a new SMTP connection
+      expect(row.notification_attempts).toBe(2)
+      const after = await smtpStats()
+      expect(after.connections - before.connections).toBe(row.notification_attempts)
+      // Nothing accepted (in 'reject' mode the sink saw the DATA, then refused it)
+      expect((await emailsFor(row.id)).filter((m) => m.accepted)).toHaveLength(0)
+      expect(apiRequests.filter((r) => r.method === 'POST')).toHaveLength(1)
+      const logs = (await backendLogs()).join('')
+      expect(logs).toMatch(/"outcome":"notify_failed"/)
+      expect(logs).not.toContain(v.email)
+    })
+  }
+
+  test('AC-17 header injection (a): CR/LF or U+2028 in name/company -> 400, nothing stored, nothing mailed', async ({
+    request,
+    xff,
   }) => {
-    await setMode({ resend: 'fail' })
-    const v = validValues('notifyfail')
-    await page.goto('/#contact')
-    await fillForm(page, v)
-    await button(page).click()
-    await expect(statusRegion(page)).toHaveText(SUCCESS)
-    const [row] = await dbRows(v.email)
-    expect(row.notification_status).toBe('failed')
-    expect(row.notification_attempts).toBe(2)
-    const mail = (await emails()).filter((m) => m.idempotencyKey === row.id)
-    expect(mail).toHaveLength(2) // same Idempotency-Key on both attempts
-    expect(apiRequests.filter((r) => r.method === 'POST')).toHaveLength(1)
-    const logs = (await backendLogs()).join('')
-    expect(logs).toMatch(/"outcome":"notify_failed"/)
+    // Straight at the API (the form's client validation would block these).
+    const before = (await emails()).length
+    for (const [field, value] of [
+      ['name', 'Asha\r\nBcc: evil@attacker.example'],
+      ['company', 'Acme\nX-Injected: 1'],
+      ['company', 'Acme\u2028Cc: evil2@attacker.example'],
+      ['name', 'Asha\u0085Bcc: evil@attacker.example'],
+    ]) {
+      const email = `inject-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}@qa-e2e.example`
+      const res = await request.post('/api/enquiries', {
+        headers: { origin: DEV_ORIGIN, 'x-forwarded-for': xff, 'content-type': 'application/json' },
+        data: { name: 'Asha Rao', company: 'Acme', workflow: 'w', website: '', email, [field]: value },
+      })
+      expect(res.status(), `${field}=${JSON.stringify(value)}`).toBe(400)
+      expect(await dbRows(email)).toHaveLength(0)
+    }
+    expect((await emails()).length).toBe(before)
+  })
+
+  test('AC-17 header injection (b): header-looking text that validation accepts stays in Subject/body only', async ({
+    request,
+    xff,
+  }) => {
+    const email = `inject-${Date.now().toString(36)}@qa-e2e.example`
+    const res = await request.post('/api/enquiries', {
+      headers: { origin: DEV_ORIGIN, 'x-forwarded-for': xff, 'content-type': 'application/json' },
+      data: {
+        name: 'Asha Bcc: evil@attacker.example',
+        email,
+        company: '=?UTF-8?Q?x=0D=0ABcc:_evil2@attacker.example?=',
+        workflow: 'Line one\r\nBcc: evil3@attacker.example\r\n.\r\nMAIL FROM:<x@attacker.example>\r\nRCPT TO:<y@attacker.example>\r\n.',
+        website: '',
+      },
+    })
+    expect(res.status()).toBe(201)
+    const rows = await dbRows(email)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].notification_status).toBe('sent')
+    const mail = await emailsFor(rows[0].id)
+    expect(mail).toHaveLength(1)
+    const m = mail[0]
+    // One message, one recipient, no added headers
+    expect(m.envelope.rcpt).toEqual(['agent@frontierdeploy.co'])
+    expect(m.bcc).toEqual([])
+    expect(m.cc).toEqual([])
+    for (const n of ['from', 'to', 'reply-to', 'subject']) {
+      expect(m.headerNames.filter((h) => h === n), n).toHaveLength(1)
+    }
+    for (const h of m.headers.filter((x) => x.name !== 'subject')) {
+      expect(h.value, h.name).not.toContain('attacker.example')
+    }
+    expect(m.replyTo[0]).toContain(email)
+    // SMTP dot-stuffing: the "." lines and MAIL/RCPT text stay inside this message's body
+    expect(m.text).toContain('MAIL FROM:<x@attacker.example>')
+    expect((await emails()).filter((x) => x.envelope.from === 'x@attacker.example')).toHaveLength(0)
+    expect((await emails()).filter((x) => x.envelope.rcpt.some((r) => r.includes('attacker')))).toHaveLength(0)
   })
 
   test('AC-13: honeypot filled -> success shown, nothing stored, nothing sent', async ({ page, apiRequests }) => {

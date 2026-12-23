@@ -29,7 +29,11 @@ export async function setMode(mode) {
   const res = await fetch(`${CONTROL}/mode`, { method: 'POST', body: JSON.stringify(mode) })
   return res.json()
 }
+// Messages the harness SMTP sink received (parsed headers, decoded text, envelope).
 export const emails = async () => (await fetch(`${CONTROL}/emails`)).json()
+// Correlate by enquiry id: it is in the body ("Enquiry ID: <id>"), never taken from input.
+export const emailsFor = async (id) => (await emails()).filter((m) => m.text.includes(`Enquiry ID: ${id}`))
+export const smtpStats = async () => (await fetch(`${CONTROL}/smtp`)).json()
 export const backendLogs = async () => (await fetch(`${CONTROL}/logs`)).json()
 
 export async function dbRows(email) {

@@ -1,9 +1,8 @@
-// Shared test helpers. No real network: every provider call goes through fakeFetch().
+// Shared test helpers. No real network: every SMTP send goes through fakeTransport().
 
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/app.js';
 import { createLogger } from '../src/logger.js';
-import { RESEND_EMAILS_URL } from '../src/mailer.js';
 import { DbError } from '../src/db.js';
 
 export const ORIGIN = 'https://frontierdeploy.co';
@@ -14,9 +13,12 @@ export const TEST_ENV = Object.freeze({
   NODE_ENV: 'test',
   SUPABASE_URL: 'http://127.0.0.1:54321',
   SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_only_not_a_real_key_0000',
-  RESEND_API_KEY: 're_test_only_not_real_key',
+  SMTP_HOST: 'smtp.gmail.com',
+  SMTP_PORT: '465',
+  SMTP_USER: 'agent@frontierdeploy.co',
+  SMTP_PASSWORD: 'testonlynotrealpw',
   IP_HASH_KEY: 'test-ip-hash-key-0123456789abcdef0123456789',
-  NOTIFY_FROM: 'notifications@notify.frontierdeploy.co',
+  NOTIFY_FROM: 'agent@frontierdeploy.co',
   NOTIFY_TO: 'agent@frontierdeploy.co',
   GLOBAL_DAILY_CAP: '90',
 });
@@ -40,33 +42,61 @@ export function jsonResponse(status, body) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
-/**
- * Fake fetch routing by URL. `resend` is an array of handlers consumed in
- * order (the last one repeats); a handler is a Response, a function(init) returning a
- * Response/Promise, or an Error to throw.
- */
-export function fakeFetch({ resend = [() => jsonResponse(200, { id: 'resend-id' })] } = {}) {
-  const calls = [];
-  const queues = { [RESEND_EMAILS_URL]: [...resend] };
-  const fn = async (url, init) => {
-    calls.push({ url, init });
-    const q = queues[url];
-    if (!q) throw new Error(`unexpected outbound URL in test: ${url}`);
-    const h = q.length > 1 ? q.shift() : q[0];
-    if (h instanceof Error) throw h;
-    const r = typeof h === 'function' ? await h(init) : h;
-    return r instanceof Response ? r : jsonResponse(200, r);
-  };
-  fn.calls = calls;
-  fn.callsTo = (url) => calls.filter((c) => c.url === url);
-  return fn;
+/** What nodemailer resolves with when the server accepts the message. */
+export const okInfo = (message) => ({
+  accepted: [message.to],
+  rejected: [],
+  response: '250 2.0.0 OK test',
+  messageId: message.messageId,
+});
+
+/** A nodemailer-shaped SMTP error. `response` is server text and must never be logged. */
+export function smtpError(code, responseCode, response = '') {
+  const e = new Error(`SMTP failure ${response}`);
+  e.code = code;
+  if (responseCode !== undefined) e.responseCode = responseCode;
+  e.response = response;
+  e.command = 'DATA';
+  return e;
 }
 
-/** A fetch handler that never resolves until its AbortSignal fires. */
-export const hang = () => (init) =>
-  new Promise((_, reject) => {
-    init.signal.addEventListener('abort', () => reject(init.signal.reason ?? new DOMException('aborted', 'AbortError')));
+/**
+ * Fake nodemailer transport factory. `results` is an array of handlers consumed per
+ * sendMail call in order (the last one repeats); a handler is an info object, a
+ * function(message, options) returning info/Promise, or an Error to reject with.
+ * `.calls` records { options, message } per attempt; `.closed` counts close() calls.
+ */
+export function fakeTransport({ results = [okInfo] } = {}) {
+  const queue = [...results];
+  const factory = (options) => ({
+    async sendMail(message) {
+      factory.calls.push({ options, message });
+      const h = queue.length > 1 ? queue.shift() : queue[0];
+      if (h instanceof Error) throw h;
+      return typeof h === 'function' ? h(message, options) : h;
+    },
+    close() {
+      factory.closed += 1;
+    },
   });
+  factory.calls = [];
+  factory.closed = 0;
+  return factory;
+}
+
+/** A sendMail handler that never settles until its AbortSignal fires. */
+export const hang = () => (message) =>
+  new Promise((_, reject) => {
+    message.signal.addEventListener('abort', () => {
+      const e = new Error('Message sending aborted');
+      e.name = 'AbortError';
+      e.code = 'EABORT';
+      reject(e);
+    });
+  });
+
+/** A sendMail handler that ignores the AbortSignal and never settles at all. */
+export const blackHole = () => () => new Promise(() => {});
 
 export function fakeDb({ insertError, updateError, cap = 90 } = {}) {
   const db = {
@@ -102,18 +132,18 @@ export function captureLogger() {
 export function makeApp(opts = {}) {
   const logger = opts.logger ?? captureLogger();
   const db = opts.db ?? fakeDb();
-  const fetchImpl = opts.fetchImpl ?? fakeFetch();
+  const transport = opts.transport ?? fakeTransport();
   const config = opts.config ?? testConfig();
   const app = buildApp({
     config,
     db,
-    fetchImpl,
+    transportFactory: transport,
     logger,
     sleep: async () => {},
     honeypotDelayMs: () => 0,
     ...opts.appOptions,
   });
-  return { app, db, fetchImpl, logger, config };
+  return { app, db, transport, logger, config };
 }
 
 export function post(app, body, headers = {}) {

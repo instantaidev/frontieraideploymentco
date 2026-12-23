@@ -34,25 +34,52 @@ describe('SR-30 data access', () => {
 });
 
 describe('SR-40 outbound allow-list', () => {
-  it('fetch is only called with the constant Resend URL (+ SUPABASE_URL via supabase-js)', () => {
-    const calls = Object.entries(src).flatMap(([f, t]) => [...t.matchAll(/fetchImpl\(([^,]+),/g)].map((m) => [f, m[1].trim()]));
-    expect(calls.map(([, u]) => u).sort()).toEqual(['RESEND_EMAILS_URL']);
-    expect(src['mailer.js']).toContain("'https://api.resend.com/emails'");
-    for (const t of Object.values(src)) {
-      expect(t).not.toMatch(/\bfetch\(/); // only the injected fetchImpl is used
-      expect(t).not.toMatch(/node:dns|resolveMx|dns\.lookup/);
+  // Every outbound host the service can reach: SUPABASE_URL (via supabase-js) and SMTP_HOST
+  // (via nodemailer). Hard-coded host names in src/ must be on this list.
+  const ALLOWED_HOSTS = [
+    'smtp.gmail.com', // SMTP_HOST default (Google Workspace)
+    'frontierdeploy.co', 'www.frontierdeploy.co', // origins, EHLO name, Message-ID domain (not contacted)
+    'localhost', '127.0.0.1', 'host.docker.internal', '[::1]', // non-production local stack only
+  ];
+
+  it('no hard-coded outbound host outside the allow-list; no direct fetch/DNS/sockets', () => {
+    for (const [f, t] of Object.entries(src)) {
+      const code = t.replace(/^\s*\/\/.*$/gm, '').replace(/^\s*\*.*$/gm, '');
+      for (const [, url] of code.matchAll(/['"`](?:https?|smtps?|postgres(?:ql)?):\/\/([^/'"`:]+)/g)) {
+        expect(ALLOWED_HOSTS, `${f}: ${url}`).toContain(url);
+      }
+      for (const [, lit] of code.matchAll(/'([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co|io|net|org|dev|app|internal))'/g)) {
+        expect(ALLOWED_HOSTS, `${f}: ${lit}`).toContain(lit);
+      }
+      expect(t, f).not.toMatch(/\bfetch\(/);
+      expect(t, f).not.toMatch(/node:dns|resolveMx|dns\.lookup|node:tls|node:http\b|node:https/);
+      expect(t, f).not.toMatch(/api\.resend\.com|RESEND|Idempotency-Key/i);
     }
-    expect(src['mailer.js'].match(/redirect: 'error'/g)).toHaveLength(1);
+    expect(src['config.js']).toContain("SMTP_DEFAULT_HOST = 'smtp.gmail.com'");
     // supabase-js gets a wrapped fetch that never follows redirects and always times out.
     expect(src['db.js']).toMatch(/redirect: 'error'/);
     expect(src['db.js']).toMatch(/AbortSignal\.timeout/);
+  });
+
+  it('nodemailer is used only in mailer.js, with TLS verification never disabled', () => {
+    for (const [f, t] of Object.entries(src)) {
+      if (f !== 'mailer.js') expect(t, f).not.toMatch(/from ['"]nodemailer['"]/);
+      expect(t, f).not.toMatch(/rejectUnauthorized:\s*false/);
+      expect(t, f).not.toMatch(/NODE_TLS_REJECT_UNAUTHORIZED/);
+      expect(t, f).not.toMatch(/createTestAccount|getTestMessageUrl|ethereal/i);
+    }
+    expect(src['mailer.js'].match(/createTransport\(/g)).toHaveLength(1);
+    expect(src['mailer.js']).toMatch(/rejectUnauthorized: true/);
+    expect(src['mailer.js']).toMatch(/disableFileAccess: true/);
+    expect(src['mailer.js']).toMatch(/disableUrlAccess: true/);
+    expect(src['mailer.js']).toMatch(/logger: false/);
   });
 });
 
 describe('SR-4 / SR-69 dependencies', () => {
   const pkg = JSON.parse(read('package.json'));
-  it('runtime deps are exactly @supabase/supabase-js and fastify, pinned exactly', () => {
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@supabase/supabase-js', 'fastify']);
+  it('runtime deps are exactly @supabase/supabase-js, fastify and nodemailer, pinned exactly', () => {
+    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@supabase/supabase-js', 'fastify', 'nodemailer']);
     for (const v of Object.values(pkg.dependencies)) expect(v).toMatch(/^\d+\.\d+\.\d+$/);
     // pg is a devDependency only (DB test fixtures); it must not ship in the image.
     expect(pkg.dependencies).not.toHaveProperty('pg');

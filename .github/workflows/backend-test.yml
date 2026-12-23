@@ -134,7 +134,7 @@ jobs:
 
       # SR-47 headers, SR-67 non-root, AC-9/10/11 shapes, AC-23 health, and
       # the production fail-closed startup (AC-21, AC-15c). Dummy values only;
-      # none of these paths reaches Resend or Supabase.
+      # none of these paths reaches Gmail SMTP or Supabase.
       - name: Container smoke test
         run: |
           set -euo pipefail
@@ -147,14 +147,22 @@ jobs:
           # or a service_role JWT), so the dev container needs a well-formed fake.
           # Assembled at runtime so secret scanners don't flag this obvious test value.
           dev_sb_key="sb_secret""_SmokeDevOnlyKey00000000000000000"
+          # SMTP: nothing here sends mail; 127.0.0.1:1 is unreachable on purpose.
+          # Fake SMTP passwords are assembled the same way (16 letters, Gmail
+          # app-password shape, or a "dummy" marker for the fail-closed case).
+          dev_smtp_pw="SmokeDev""SmtpPass"
+          smoke_smtp_pw="smokeonly""apppass"
+          dummy_smtp_pw="dummy""-smtp-app-password"
+          SMTP_FROM=agent@frontierdeploy.co
 
           docker run -d --name api -p 127.0.0.1:8080:8080 "${HARDEN[@]}" \
             -e NODE_ENV=development -e APP_VERSION="$GITHUB_SHA" \
             -e SUPABASE_URL=http://127.0.0.1:1 \
             -e SUPABASE_SERVICE_ROLE_KEY="${dev_sb_key}" \
-            -e RESEND_API_KEY=re_dummy_00000000000000000000 \
+            -e SMTP_HOST=127.0.0.1 -e SMTP_PORT=1 \
+            -e SMTP_USER="${SMTP_FROM}" -e SMTP_PASSWORD="${dev_smtp_pw}" \
             -e IP_HASH_KEY=dummy-ip-hash-key-000000000000000000000000 \
-            -e NOTIFY_FROM=notifications@notify.frontierdeploy.co \
+            -e NOTIFY_FROM="${SMTP_FROM}" \
             -e GLOBAL_DAILY_CAP=90 \
             "$IMAGE" >/dev/null
           trap 'docker logs api 2>&1 | tail -n 40; docker rm -f api >/dev/null 2>&1 || true' EXIT
@@ -240,7 +248,7 @@ jobs:
 
           # AC-22: no submitted value, XFF value or secret in the app's logs.
           docker logs api > api.log 2>&1
-          for leak in "$CANARY" 203.0.113.77 130.211.0.9 SmokeDevOnlyKey re_dummy dummy-ip-hash-key; do
+          for leak in "$CANARY" 203.0.113.77 130.211.0.9 SmokeDevOnlyKey "$dev_smtp_pw" dummy-ip-hash-key; do
             if grep -qF "$leak" api.log; then echo "::error::container log contains '${leak}'"; exit 1; fi
           done
           docker rm -f api >/dev/null; trap - EXIT
@@ -251,7 +259,8 @@ jobs:
           expect_exit() {
             local label=$1 event=$2 cid state exit_code; shift 2
             cid=$(docker run -d --network none "${HARDEN[@]}" -e NODE_ENV=production -e GLOBAL_DAILY_CAP=90 \
-                    -e NOTIFY_FROM=notifications@notify.frontierdeploy.co "$@" "$IMAGE")
+                    -e SMTP_HOST=smtp.gmail.com -e SMTP_PORT=465 \
+                    -e SMTP_USER="${SMTP_FROM}" -e NOTIFY_FROM="${SMTP_FROM}" "$@" "$IMAGE")
             for _ in $(seq 1 30); do
               state=$(docker inspect -f '{{.State.Running}}' "$cid")
               [ "$state" = "false" ] && break
@@ -266,24 +275,24 @@ jobs:
             fi
             grep -q "\"event\":\"${event}\"" prod.log \
               || { echo "::error::${label}: no '${event}' log event"; cat prod.log; exit 1; }
-            for leak in dummy-service-role-key sb_secret_SmokeOnly re_SmokeOnly SmokeOnlyIpHashKey; do
+            for leak in dummy-service-role-key sb_secret_SmokeOnly "$smoke_smtp_pw" "$dummy_smtp_pw" SmokeOnlyIpHashKey; do
               if grep -qF "$leak" prod.log; then echo "::error::${label}: log contains a secret value"; exit 1; fi
             done
             echo "ok  ${label}: exit ${exit_code}, event ${event}"
           }
           expect_exit "production, .env.example-style dummy secrets" config_invalid \
             -e SUPABASE_URL=http://127.0.0.1:1 -e SUPABASE_SERVICE_ROLE_KEY=dummy-service-role-key \
-            -e RESEND_API_KEY=re_dummy_00000000000000000000 \
+            -e SMTP_PASSWORD="${dummy_smtp_pw}" \
             -e IP_HASH_KEY=dummy-ip-hash-key-000000000000000000000000
           # Plausible values: config passes, then the global-cap check cannot
-          # reach Supabase (no network), so startup must still fail.
+          # reach Supabase (no network, so no SMTP either), so startup must still fail.
           # The fake key is assembled at runtime so secret scanners don't mistake
           # this obviously fake test value for a real Supabase secret key.
           smoke_sb_key="sb_secret""_SmokeOnlyKey0000000000000000000"
           expect_exit "production, Supabase unreachable" startup_failed \
             -e SUPABASE_URL=https://smokeonlyref00000000.supabase.co \
             -e SUPABASE_SERVICE_ROLE_KEY="${smoke_sb_key}" \
-            -e RESEND_API_KEY=re_SmokeOnlyKey0000000000000 \
+            -e SMTP_PASSWORD="${smoke_smtp_pw}" \
             -e IP_HASH_KEY=SmokeOnlyIpHashKey00000000000000000000000
 
           echo "Container OK: uid 65532, SR-47 headers on every response, AC-9/10/11/23 shapes, no PII/XFF/secrets in logs, production fails closed"

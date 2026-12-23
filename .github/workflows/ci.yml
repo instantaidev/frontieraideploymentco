@@ -214,8 +214,9 @@ jobs:
 
   # Frontend end-to-end (Playwright + axe) against the production build served
   # by `vite preview`, with /api proxied to the real backend app (backend/src,
-  # in-process harness) on a local Supabase stack. Resend is a local mock
-  # inside the harness; no secrets, no GitHub vars.
+  # in-process harness) on a local Supabase stack. Mail (Gmail SMTP in
+  # production) is a local mock inside the harness, so Mailpit stays excluded
+  # below; no secrets, no GitHub vars.
   # Runs on its own runner, so it never shares a database with the Backend
   # job's DB tests. Check name in the PR: "Frontend e2e".
   frontend-e2e:

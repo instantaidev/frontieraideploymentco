@@ -3,8 +3,10 @@
 import { describe, it, expect } from 'vitest';
 import { resolveClient, normaliseIp, xffEntries, hashIp, UNKNOWN } from '../src/clientIp.js';
 import { SlidingWindowLimiter } from '../src/rateLimit.js';
-import { buildNotification, buildSubject, sendNotification, singleLine } from '../src/mailer.js';
-import { fakeFetch, jsonResponse, testConfig } from './helpers.js';
+import {
+  buildNotification, buildSubject, sendNotification, singleLine, headersSafe, sendOnce, transportOptions, classifySmtpError,
+} from '../src/mailer.js';
+import { fakeTransport, smtpError, okInfo, testConfig, blackHole } from './helpers.js';
 
 describe('SR-15 client IP from X-Forwarded-For', () => {
   it('second-from-right entry, whatever the client prepended', () => {
@@ -115,7 +117,7 @@ describe('SlidingWindowLimiter', () => {
 });
 
 describe('AC-17 / SR-38 mailer, bypassing validation', () => {
-  const addresses = { from: 'notifications@notify.frontierdeploy.co', to: 'agent@frontierdeploy.co' };
+  const addresses = { from: 'agent@frontierdeploy.co', to: 'agent@frontierdeploy.co' };
   const RLO = String.fromCodePoint(0x202e);
   const LS = String.fromCodePoint(0x2028);
 
@@ -135,10 +137,12 @@ describe('AC-17 / SR-38 mailer, bypassing validation', () => {
     expect(p).not.toHaveProperty('cc');
     expect(p).not.toHaveProperty('bcc');
     expect(p).not.toHaveProperty('headers');
-    expect(p.to).toEqual(['agent@frontierdeploy.co']);
+    expect(p).not.toHaveProperty('attachments');
+    expect(p.to).toBe('agent@frontierdeploy.co');
     expect(p.from).toBe(addresses.from);
-    // The injected address is not a valid single addr-spec -> no reply_to at all.
-    expect(p).not.toHaveProperty('reply_to');
+    // The injected address is not a valid single addr-spec -> no Reply-To at all.
+    expect(p).not.toHaveProperty('replyTo');
+    expect(headersSafe(p)).toBe(true);
     expect(p.text).not.toContain('\u0007');
     expect(p.text).not.toContain('\r');
     expect(p.text.split('\n')[0]).toMatch(/^Unverified website submission/);
@@ -146,12 +150,12 @@ describe('AC-17 / SR-38 mailer, bypassing validation', () => {
 
   it('a comma list in email never becomes multiple reply-to addresses', () => {
     const p = buildNotification({ id: 'i', name: 'n', email: 'a@b.co, c@d.co', company: null, workflow: 'w' }, addresses);
-    expect(p).not.toHaveProperty('reply_to');
+    expect(p).not.toHaveProperty('replyTo');
   });
 
-  it('valid email -> single reply_to string', () => {
+  it('valid email -> single replyTo string', () => {
     const p = buildNotification({ id: 'i', name: 'n', email: 'a@b.co', company: null, workflow: 'w' }, addresses);
-    expect(p.reply_to).toBe('a@b.co');
+    expect(p.replyTo).toBe('a@b.co');
     expect(p.subject).toBe('New enquiry: n');
     expect(p.text).toContain('Company: (not given)');
   });
@@ -177,26 +181,104 @@ describe('AC-17 / SR-38 mailer, bypassing validation', () => {
     expect(singleLine('a\r\n\tb\u0000c')).toBe('a b c');
   });
 
-  it('sendNotification: retries a network error once with the same key', async () => {
-    const fetchImpl = fakeFetch({ resend: [new TypeError('fetch failed'), jsonResponse(200, { id: 'x' })] });
-    const r = await sendNotification({
-      enquiry: { id: 'id-9', name: 'n', email: 'a@b.co', company: null, workflow: 'w' },
-      config: testConfig(),
-      fetchImpl,
-      budget: () => 10_000,
-    });
-    expect(r).toMatchObject({ ok: true, attempts: 2, providerStatus: 200 });
-    expect(fetchImpl.calls.map((c) => c.init.headers['Idempotency-Key'])).toEqual(['id-9', 'id-9']);
+  it('Message-ID is derived from the enquiry UUID only', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    expect(buildNotification({ id, name: 'n', email: 'a@b.co', company: null, workflow: 'w' }, addresses).messageId)
+      .toBe(`<${id}@frontierdeploy.co>`);
+    expect(buildNotification({ id: 'x>\r\nBcc: y', name: 'n', email: 'a@b.co', company: null, workflow: 'w' }, addresses))
+      .not.toHaveProperty('messageId');
   });
 
-  it('sendNotification: 429 from the provider is retried', async () => {
-    const fetchImpl = fakeFetch({ resend: [() => jsonResponse(429, { name: 'rate_limit_exceeded' })] });
-    const r = await sendNotification({
-      enquiry: { id: 'id-9', name: 'n', email: 'a@b.co', company: null, workflow: 'w' },
-      config: testConfig(),
-      fetchImpl,
-      budget: () => 10_000,
+  it('our own header check refuses CR/LF and unexpected keys, before any connection', async () => {
+    const base = buildNotification({ id: 'i', name: 'n', email: 'a@b.co', company: null, workflow: 'w' }, addresses);
+    for (const k of ['from', 'to', 'replyTo', 'subject', 'messageId']) {
+      for (const bad of ['x\r\nBcc: e@x.co', 'x\nBcc: e@x.co', 'x\rBcc', 'x\u2028y', 'x\u0000y']) {
+        expect(headersSafe({ ...base, [k]: bad }), `${k} ${JSON.stringify(bad)}`).toBe(false);
+      }
+    }
+    expect(headersSafe({ ...base, to: ['a@b.co', 'c@d.co'] })).toBe(false);
+    expect(headersSafe({ ...base, bcc: 'x@y.co' })).toBe(false);
+    expect(headersSafe({ ...base, headers: { 'X-A': 'b' } })).toBe(false);
+    const transport = fakeTransport();
+    const r = await sendOnce({ message: { ...base, subject: 'a\r\nBcc: e@x.co' }, smtp: testConfig().smtp, transportFactory: transport, timeoutMs: 1000 });
+    expect(r).toEqual({ ok: false, providerStatus: 0, providerError: 'header_rejected' });
+    expect(transport.calls).toHaveLength(0);
+  });
+
+  it('transport options: TLS verified, per-attempt timeouts, no pooling/logging/file/URL access', () => {
+    const o = transportOptions(testConfig().smtp, 4500);
+    expect(o).toMatchObject({
+      host: 'smtp.gmail.com', port: 465, secure: true, requireTLS: false, ignoreTLS: false,
+      connectionTimeout: 4500, greetingTimeout: 4500, socketTimeout: 4500, dnsTimeout: 4500,
+      pool: false, logger: false, debug: false, transactionLog: false,
+      disableFileAccess: true, disableUrlAccess: true, name: 'frontierdeploy.co',
+      auth: { user: 'agent@frontierdeploy.co', pass: 'testonlynotrealpw' },
     });
-    expect(r).toMatchObject({ ok: false, attempts: 2, providerStatus: 429, providerError: 'rate_limit_exceeded' });
+    expect(o.tls).toEqual({ rejectUnauthorized: true, minVersion: 'TLSv1.2', servername: 'smtp.gmail.com' });
+    const starttls = transportOptions(testConfig({ SMTP_PORT: '587' }).smtp, 1000);
+    expect(starttls).toMatchObject({ port: 587, secure: false, requireTLS: true, ignoreTLS: false });
+    expect(starttls.tls.rejectUnauthorized).toBe(true);
+    const mailpit = transportOptions(testConfig({ SMTP_HOST: '127.0.0.1', SMTP_PORT: '54325', SMTP_PASSWORD: '' }).smtp, 1000);
+    expect(mailpit).toMatchObject({ host: '127.0.0.1', port: 54325, secure: false, requireTLS: false, ignoreTLS: true });
+    expect(mailpit).not.toHaveProperty('auth');
+  });
+
+  it('classifySmtpError keeps only the code and SMTP reply code, never the text', () => {
+    expect(classifySmtpError(smtpError('EAUTH', 535, '535-5.7.8 Username and Password not accepted asha@example.com')))
+      .toEqual({ providerStatus: 535, providerError: 'EAUTH' });
+    expect(classifySmtpError(smtpError('ETIMEDOUT'))).toEqual({ providerStatus: 0, providerError: 'timeout' });
+    expect(classifySmtpError(smtpError('EWHATEVER; DROP', 999))).toEqual({ providerStatus: 0, providerError: 'smtp_error' });
+    expect(classifySmtpError(new TypeError('boom'))).toEqual({ providerStatus: 0, providerError: 'smtp_error' });
+  });
+
+  const enquiry = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', name: 'n', email: 'a@b.co', company: null, workflow: 'w' };
+
+  it('sendNotification: retries a connection error once with the same message and Message-ID', async () => {
+    const transport = fakeTransport({ results: [smtpError('ECONNECTION'), okInfo] });
+    const r = await sendNotification({ enquiry, config: testConfig(), transportFactory: transport, budget: () => 10_000 });
+    expect(r).toMatchObject({ ok: true, attempts: 2, providerStatus: 250 });
+    expect(transport.calls.map((c) => c.message.messageId)).toEqual([`<${enquiry.id}@frontierdeploy.co>`, `<${enquiry.id}@frontierdeploy.co>`]);
+    expect(transport.closed).toBe(2);
+  });
+
+  it('sendNotification: SMTP 4xx (temporary) is retried', async () => {
+    const transport = fakeTransport({ results: [smtpError('EMESSAGE', 421, '421 try later')] });
+    const r = await sendNotification({ enquiry, config: testConfig(), transportFactory: transport, budget: () => 10_000 });
+    expect(r).toMatchObject({ ok: false, attempts: 2, providerStatus: 421, providerError: 'EMESSAGE' });
+  });
+
+  it.each([
+    ['auth failure 535', smtpError('EAUTH', 535)],
+    ['envelope rejected 550', smtpError('EENVELOPE', 550)],
+    ['auth failure without a reply code', smtpError('EAUTH')],
+  ])('sendNotification: permanent failure (%s) is not retried', async (_d, err) => {
+    const transport = fakeTransport({ results: [err] });
+    const r = await sendNotification({ enquiry, config: testConfig(), transportFactory: transport, budget: () => 10_000 });
+    expect(r).toMatchObject({ ok: false, attempts: 1 });
+  });
+
+  it('sendNotification: recipient not in accepted -> failed (rejected)', async () => {
+    const transport = fakeTransport({ results: [{ accepted: [], rejected: ['agent@frontierdeploy.co'], response: '250 ok' }] });
+    const r = await sendNotification({ enquiry, config: testConfig(), transportFactory: transport, budget: () => 10_000 });
+    expect(r).toMatchObject({ ok: false, attempts: 1, providerError: 'rejected' });
+  });
+
+  it('sendOnce: a transport that ignores the abort signal is still cut off by the hard timer', async () => {
+    const transport = fakeTransport({ results: [blackHole()] });
+    const t0 = performance.now();
+    const r = await sendOnce({ message: buildNotification(enquiry, addresses), smtp: testConfig().smtp, transportFactory: transport, timeoutMs: 300 });
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(r).toEqual({ ok: false, providerStatus: 0, providerError: 'timeout' });
+    expect(transport.closed).toBe(1);
+  });
+
+  it('sendOnce: a transport factory that throws is a failed attempt, not a crash', async () => {
+    const r = await sendOnce({
+      message: buildNotification(enquiry, addresses),
+      smtp: testConfig().smtp,
+      transportFactory: () => { throw smtpError('ECONFIG'); },
+      timeoutMs: 300,
+    });
+    expect(r).toEqual({ ok: false, providerStatus: 0, providerError: 'ECONFIG' });
   });
 });

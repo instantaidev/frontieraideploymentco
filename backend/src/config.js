@@ -82,6 +82,64 @@ export function isValidServiceKey(key, { production }) {
   return true;
 }
 
+export const SMTP_DEFAULT_HOST = 'smtp.gmail.com';
+export const SMTP_DEFAULT_PORT = 465;
+// 465 = implicit TLS (default), 587 = STARTTLS (TLS required). Anything else is plain SMTP,
+// which only a local host outside production may use (Supabase Mailpit on 54325).
+const SMTP_TLS_PORTS = Object.freeze({ 465: 'implicit', 587: 'starttls' });
+const HOSTNAME_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+// Google shows app passwords as four groups of four letters; the spaces are not part of it.
+const GROUPED_APP_PASSWORD_RE = /^[a-z]{4}( [a-z]{4}){3}$/;
+const LOCAL_SMTP_HOSTS = Object.freeze(['127.0.0.1', 'localhost', 'host.docker.internal']);
+
+/**
+ * SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD. Returns
+ * { host, port, mode, user, password } and pushes offending names onto `bad`.
+ * Production: TLS only (465 or 587), a public hostname, SMTP_USER on frontierdeploy.co and a
+ * real (non-placeholder) SMTP_PASSWORD. Development: plain SMTP without auth is allowed to a
+ * local host only (Mailpit).
+ */
+export function parseSmtp(env, { production, bad, isDummy: dummy }) {
+  const str = (k) => (typeof env[k] === 'string' ? env[k].trim() : '');
+  const host = (str('SMTP_HOST') || SMTP_DEFAULT_HOST).toLowerCase();
+  const local = LOCAL_SMTP_HOSTS.includes(host) || host.endsWith('.localhost');
+  if (!HOSTNAME_RE.test(host) || (production && (local || IPV4_RE.test(host))) || (!production && IPV4_RE.test(host) && !local)) {
+    bad.push('SMTP_HOST');
+  }
+
+  let port = SMTP_DEFAULT_PORT;
+  if (str('SMTP_PORT')) {
+    port = parsePositiveInt(str('SMTP_PORT'), { max: 65535 });
+    if (port === null) bad.push('SMTP_PORT');
+  }
+  let mode = SMTP_TLS_PORTS[port];
+  if (!mode) {
+    if (port !== null && (production || !local)) bad.push('SMTP_PORT');
+    mode = 'plain';
+  }
+
+  const userRaw = str('SMTP_USER');
+  const user = userRaw ? parseEmail(userRaw) : null;
+  if (userRaw && !user) bad.push('SMTP_USER');
+  if (production && (!user || !/@frontierdeploy\.co$/.test(user))) bad.push('SMTP_USER');
+
+  // The raw value is never echoed: only the variable name ends up in ConfigError.
+  let password = typeof env.SMTP_PASSWORD === 'string' ? env.SMTP_PASSWORD.trim() : '';
+  if (GROUPED_APP_PASSWORD_RE.test(password)) password = password.replace(/ /g, '');
+  if (production) {
+    if (!password || dummy(password) || password.length < 16) bad.push('SMTP_PASSWORD');
+  } else if (mode !== 'plain' && (!user || !password)) {
+    // A TLS relay (Gmail) always needs credentials; only local Mailpit works without.
+    if (!user) bad.push('SMTP_USER');
+    if (!password) bad.push('SMTP_PASSWORD');
+  } else if (password && !user) {
+    bad.push('SMTP_USER');
+  }
+
+  return Object.freeze({ host, port, mode, user: user ?? undefined, password: password || undefined });
+}
+
 /**
  * @param {Record<string, string|undefined>} env
  */
@@ -115,18 +173,15 @@ export function loadConfig(env = process.env) {
     bad.push('SUPABASE_SERVICE_ROLE_KEY');
   }
 
-  const resendApiKey = secret('RESEND_API_KEY');
-  if (production && resendApiKey && !/^re_[A-Za-z0-9_]{16,}$/.test(resendApiKey) && !bad.includes('RESEND_API_KEY')) {
-    bad.push('RESEND_API_KEY');
-  }
-
   const ipHashKey = secret('IP_HASH_KEY');
   if (ipHashKey && ipHashKey.length < 32 && !bad.includes('IP_HASH_KEY')) bad.push('IP_HASH_KEY');
 
-  // --- Notification (AC-17, SR-37)
+  // --- Notification by SMTP (AC-17, SR-37): Google Workspace / Gmail with an app password.
+  const smtp = parseSmtp(env, { production, bad, isDummy });
   const notifyTo = parseEmail(str('NOTIFY_TO') || 'agent@frontierdeploy.co');
   if (!notifyTo) bad.push('NOTIFY_TO');
-  const notifyFrom = parseEmail(str('NOTIFY_FROM'));
+  // Gmail only sends as the authenticated account or one of its verified aliases.
+  const notifyFrom = parseEmail(str('NOTIFY_FROM') || smtp.user || '');
   if (!notifyFrom) bad.push('NOTIFY_FROM');
   else if (production && !/@([a-z0-9-]+\.)*frontierdeploy\.co$/.test(notifyFrom)) bad.push('NOTIFY_FROM');
 
@@ -156,7 +211,7 @@ export function loadConfig(env = process.env) {
     nodeEnv: production ? 'production' : (env.NODE_ENV === 'test' ? 'test' : 'development'),
     port,
     supabase: Object.freeze({ url: supabaseUrl, serviceRoleKey: supabaseKey }),
-    resendApiKey,
+    smtp,
     ipHashKey,
     notifyTo,
     notifyFrom,

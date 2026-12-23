@@ -1,7 +1,7 @@
 // AC-10, AC-11, AC-12, AC-23; SR-1 to SR-4, SR-7, SR-47.
 
 import { describe, it, expect } from 'vitest';
-import { makeApp, post, validBody, testConfig, fakeDb, fakeFetch, dbError, ORIGIN } from './helpers.js';
+import { makeApp, post, validBody, testConfig, fakeDb, dbError, ORIGIN } from './helpers.js';
 import { SECURITY_HEADERS, isJsonContentType, originAllowed } from '../src/app.js';
 
 function expectSecurityHeaders(res) {
@@ -58,8 +58,8 @@ describe('SR-47 headers on every status class', () => {
 describe('AC-23 health', () => {
   it('returns 200 without touching the DB or any provider', async () => {
     const db = new Proxy({}, { get: () => { throw new Error('DB must not be touched'); } });
-    const fetchImpl = () => { throw new Error('network must not be touched'); };
-    const { app, logger } = makeApp({ db, fetchImpl });
+    const transport = () => { throw new Error('network must not be touched'); };
+    const { app, logger } = makeApp({ db, transport });
     const res = await app.inject({ method: 'GET', url: '/api/healthz' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: 'ok' });
@@ -121,14 +121,14 @@ describe('AC-10 / SR-3 content type', () => {
     ['extra parameter', 'application/json; foo=bar'],
     ['missing', undefined],
   ])('%s -> 415', async (_d, ct) => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const headers = { origin: ORIGIN, 'x-forwarded-for': '203.0.113.9, 34.1.2.3' };
     if (ct) headers['content-type'] = ct;
     const res = await app.inject({ method: 'POST', url: '/api/enquiries', headers, payload: JSON.stringify(validBody()) });
     expect(res.statusCode).toBe(415);
     expect(res.json()).toEqual({ error: 'unsupported_media_type' });
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
   });
 
   it.each(['application/json', 'application/json; charset=utf-8', 'Application/JSON; Charset="UTF-8"'])('%s accepted', async (ct) => {
@@ -145,7 +145,7 @@ describe('AC-10 / SR-3 content type', () => {
 
 describe('AC-10 / SR-7 body size', () => {
   it('16 385-byte body -> 413 and not parsed or stored', async () => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const base = JSON.stringify({ ...validBody(), workflow: '' });
     const filler = 16_385 - base.length;
     const payload = JSON.stringify({ ...validBody(), workflow: 'w'.repeat(filler) });
@@ -154,7 +154,7 @@ describe('AC-10 / SR-7 body size', () => {
     expect(res.statusCode).toBe(413);
     expect(res.json()).toEqual({ error: 'too_large' });
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
   });
 
   it('a 16 384-byte body is parsed (400 for the oversize workflow, not 413)', async () => {
@@ -186,13 +186,13 @@ describe('AC-11 / SR-2 Origin', () => {
     ['upper case', 'https://FrontierDeploy.co'],
     ['two origins', 'https://frontierdeploy.co, https://evil.com'],
   ])('%s -> 403', async (_d, origin) => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const headers = { origin };
     const res = await post(app, validBody(), headers);
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: 'forbidden' });
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
     expectSecurityHeaders(res);
   });
 

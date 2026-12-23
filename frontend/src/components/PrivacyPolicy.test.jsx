@@ -61,7 +61,7 @@ describe('AC-8 policy page structure', () => {
       expect.arrayContaining(['Who we are', 'What we collect', 'Why we use it', 'Where it is stored', 'How long we keep it', 'Your rights', 'Contact']),
     )
     const text = document.body.textContent
-    for (const p of ['Google Cloud', 'Supabase', 'Resend', 'Mumbai', '12 months']) {
+    for (const p of ['Google Cloud', 'Supabase', 'Google Workspace (Gmail)', 'Mumbai', '12 months']) {
       expect(text).toContain(p)
     }
   })

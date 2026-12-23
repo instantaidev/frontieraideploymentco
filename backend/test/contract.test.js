@@ -49,14 +49,14 @@ function withOverrides(overrides) {
 
 describe('canonical 400 messages (contract table)', () => {
   it.each(CONTRACT_ROWS)('%s', async (_desc, overrides, expected) => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const body = withOverrides(overrides);
     const res = await post(app, body);
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual({ errors: expected });
     // Nothing stored or sent for local validation failures.
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
   });
 
   it('multiple invalid fields are reported together', async () => {
@@ -72,7 +72,7 @@ describe('canonical 400 messages (contract table)', () => {
   });
 
   it('B-5: a workflow control character does not suppress other field errors', async () => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const res = await post(app, withOverrides({ name: '', email: 'bad', workflow: 'abc\u0000def' }));
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual({
@@ -84,7 +84,7 @@ describe('canonical 400 messages (contract table)', () => {
     });
     expect(res.json().errors).not.toHaveProperty('body');
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
   });
 
   it('B-5: requirements QA case - workflow U+0000 with an empty name -> both field messages, no body key', async () => {
@@ -144,12 +144,12 @@ describe('body errors (AC-9 key `body`, SR-5, SR-7)', () => {
     ['lone surrogate plus other field errors (body wins: unreadable)', '{"name":"","email":"bad","workflow":"\\ud800"}'],
   ];
   it.each(cases)('%s -> 400 body', async (_d, payload) => {
-    const { app, db, fetchImpl } = makeApp();
+    const { app, db, transport } = makeApp();
     const res = await post(app, payload);
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual(BODY);
     expect(db.inserts).toHaveLength(0);
-    expect(fetchImpl.calls).toHaveLength(0);
+    expect(transport.calls).toHaveLength(0);
   });
 });
 

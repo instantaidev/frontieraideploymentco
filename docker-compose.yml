@@ -41,6 +41,12 @@ services:
     # Inside the container SUPABASE_URL must be http://host.docker.internal:54321
     # (the local Supabase API), not http://127.0.0.1:54321: 127.0.0.1 is the
     # container itself. SUPABASE_SERVICE_ROLE_KEY comes from `supabase status`.
+    # Mail: production sends through Gmail (smtp.gmail.com:465, agent@frontierdeploy.co,
+    # app password). Locally, point backend/.env at the local Supabase Mailpit instead:
+    # SMTP_HOST=host.docker.internal and SMTP_PORT = [local_smtp] smtp_port in
+    # supabase/config.toml (54325 once uncommented there; Mailpit's SMTP port is not
+    # published to the host otherwise). Read caught mail at http://localhost:54324.
+    # Never put the real Gmail app password in backend/.env.
     environment:
       NODE_ENV: development
       PORT: "8080"

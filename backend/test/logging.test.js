@@ -2,7 +2,7 @@
 // notify-fail and crash paths. Captures the app logger AND raw process stdout/stderr.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { makeApp, post, validBody, fakeFetch, fakeDb, jsonResponse, captureLogger } from './helpers.js';
+import { makeApp, post, validBody, fakeTransport, fakeDb, smtpError, captureLogger, TEST_ENV } from './helpers.js';
 import { classifyDbError } from '../src/db.js';
 import { sanitise, OUTCOMES, createLogger } from '../src/logger.js';
 import { installCrashHandlers } from '../src/server.js';
@@ -16,7 +16,7 @@ const CANARY = {
 const XFF = '198.51.100.233, 203.0.113.250, 34.120.9.9';
 const NEEDLES = [
   'CANARY_NAME_8f3e', 'canary-8f3e', 'CANARY_COMPANY_8f3e', 'CANARY_WORKFLOW_8f3e',
-  '198.51.100.233', '203.0.113.250', '34.120.9.9', 'Failing row', 're_test_only_not_real',
+  '198.51.100.233', '203.0.113.250', '34.120.9.9', 'Failing row', TEST_ENV.SMTP_PASSWORD, 'not accepted',
   'test-ip-hash-key',
 ];
 
@@ -51,7 +51,8 @@ const PATHS = [
   ['400 malformed JSON', {}, () => `{"name":"${CANARY.name}","email":`],
   ['DB fail', { db: () => fakeDb({ insertError: pgCheckViolation() }) }, (b) => b],
   ['DB global cap', { db: () => fakeDb({ insertError: classifyDbError({ code: 'P0429', message: 'global daily cap reached', details: null, hint: null }, 400) }) }, (b) => b],
-  ['notify fail', { fetchImpl: () => fakeFetch({ resend: [() => jsonResponse(422, { name: 'validation_error', message: `Invalid reply_to ${CANARY.email}` })] }) }, (b) => b],
+  ['notify fail', { transport: () => fakeTransport({ results: [smtpError('EENVELOPE', 553, `553 5.1.2 ${CANARY.email} not accepted`)] }) }, (b) => b],
+  ['notify auth fail', { transport: () => fakeTransport({ results: [smtpError('EAUTH', 535, `535 5.7.8 ${TEST_ENV.SMTP_USER} ${TEST_ENV.SMTP_PASSWORD} not accepted`)] }) }, (b) => b],
   ['honeypot', {}, (b) => ({ ...b, website: CANARY.workflow })],
   ['forbidden origin', {}, (b) => b, { origin: 'https://evil.example' }],
   ['wrong content type', {}, (b) => b, { 'content-type': 'text/plain' }],
@@ -63,7 +64,7 @@ describe('SR-45 canary PII never reaches logs', () => {
     const { app } = makeApp({
       logger,
       db: deps.db?.(),
-      fetchImpl: deps.fetchImpl?.(),
+      transport: deps.transport?.(),
     });
     const body = makeBody(validBody(CANARY));
     const res = await post(app, body, { 'x-forwarded-for': XFF, 'user-agent': `UA ${CANARY.name}`, ...headers });
