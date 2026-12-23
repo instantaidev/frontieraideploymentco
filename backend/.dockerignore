@@ -1,0 +1,16 @@
+# Only package*.json and src/ are copied into the image; exclude everything else.
+node_modules
+coverage
+test
+.env
+.env.*
+*.pem
+*.key
+.npmrc
+.git
+.gitignore
+.dockerignore
+Dockerfile
+README.md
+vitest.config.js
+*.log

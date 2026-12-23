@@ -1,10 +1,63 @@
 services:
+  # Local-only stand-in for the production Google load balancer: the single entry point on
+  # http://localhost:8080. Routes /api and /api/* to the backend, everything else to the
+  # frontend. Same pinned image as the frontend's serve stage. Not used in production.
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    container_name: frontier-ai-gateway
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./docker/local-gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - frontend
+      - backend
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     image: frontier-ai-frontend:latest
     container_name: frontier-ai-frontend
+    # No host port: reached through the gateway on http://localhost:8080.
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: frontier-ai-deployment-backend:latest
+    container_name: frontier-ai-backend
     ports:
-      - "8080:8080"
+      - "8081:8080" # direct access (dev proxy, curl); host 8080 is the gateway
+    # Secrets come from backend/.env (git-ignored; copy backend/.env.example).
+    # required: false so `docker compose up frontend` still works without it.
+    env_file:
+      - path: ./backend/.env
+        required: false
+    # Local runs must be non-production: production refuses dummy/test secrets
+    # and non-https Supabase URLs. These override the image defaults and backend/.env.
+    # Inside the container SUPABASE_URL must be http://host.docker.internal:54321
+    # (the local Supabase API), not http://127.0.0.1:54321: 127.0.0.1 is the
+    # container itself. SUPABASE_SERVICE_ROLE_KEY comes from `supabase status`.
+    # Mail: production sends through Gmail (smtp.gmail.com:465, agent@frontierdeploy.co,
+    # app password). Locally, point backend/.env at the local Supabase Mailpit instead:
+    # SMTP_HOST=host.docker.internal and SMTP_PORT = [local_smtp] smtp_port in
+    # supabase/config.toml (54325 once uncommented there; Mailpit's SMTP port is not
+    # published to the host otherwise). Read caught mail at http://localhost:54324.
+    # Never put the real Gmail app password in backend/.env.
+    environment:
+      NODE_ENV: development
+      PORT: "8080"
+      # One proxy hop locally (the gateway) instead of the production load balancer's 2.
+      # Overrides the value in backend/.env.
+      XFF_CLIENT_HOP_FROM_RIGHT: "1"
+    # Lets the container reach the local Supabase API at host.docker.internal:54321
+    # (built in on Docker Desktop; needed on Linux).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # No healthcheck: the distroless image has no shell or curl.
+    # Check from the host instead: curl http://localhost:8080/api/healthz
+    # (via the gateway) or http://localhost:8081/api/healthz (direct).
     restart: unless-stopped

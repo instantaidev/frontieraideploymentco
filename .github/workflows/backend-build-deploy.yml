@@ -1,0 +1,296 @@
+name: Backend build and deploy
+
+# Independent of the frontend (AC-S4/AC-S5): own paths, own image, own AR
+# repo, own Cloud Run service, own deployer SA, own WIF provider. A push that
+# touches only frontend/ never runs this; build-and-push.yml's paths never
+# include backend/.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-build-deploy.yml"
+      - ".github/workflows/backend-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-deploy-main
+  cancel-in-progress: false
+
+# Actions are pinned to full commit SHAs (tag in the trailing comment), the
+# same pins as build-and-push.yml. Dependabot proposes updates.
+
+jobs:
+  # Same tests, audit gate and container smoke test as the PR check. No
+  # id-token here; a failure blocks the deploy (AC-25).
+  test:
+    name: Test, audit and container smoke
+    uses: ./.github/workflows/backend-test.yml
+    permissions:
+      contents: read
+
+  deploy:
+    name: Build, push and deploy
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # WIF, this job only (SR-64)
+    env:
+      # Fixed names (requirements.md decision log, AC-S3, AC-25).
+      SERVICE: frontier-ai-deployment-backend
+      IMAGE_NAME: frontier-ai-deployment-backend
+      SITE_URL: https://frontierdeploy.co
+      WWW_URL: https://www.frontierdeploy.co
+      # Repo variables, passed through env rather than interpolated into scripts.
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+      AR_REPOSITORY: ${{ vars.BACKEND_AR_REPOSITORY }}
+      WIF_PROVIDER: ${{ vars.GCP_BACKEND_WIF_PROVIDER }}
+      DEPLOYER_SA: ${{ vars.GCP_BACKEND_DEPLOYER_SA }}
+      RUNTIME_SA: ${{ vars.GCP_BACKEND_RUNTIME_SA }}
+      GLOBAL_DAILY_CAP: ${{ vars.GLOBAL_DAILY_CAP }}
+      # Gmail (Google Workspace) mailbox the backend authenticates as over
+      # SMTPS (smtp.gmail.com:465, app password from Secret Manager). Gmail
+      # rewrites a From that is not the authenticated user, so NOTIFY_FROM is
+      # set to this same address below; there is no separate From variable.
+      # Cloud Run egress to smtp.gmail.com:465 is allowed (only port 25 is blocked).
+      SMTP_USER: ${{ vars.BACKEND_SMTP_USER }}
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: "465"
+      # Project API URL (not a secret): https://<project-ref>.supabase.co
+      SUPABASE_URL: ${{ vars.BACKEND_SUPABASE_URL }}
+      # Secret Manager versions mounted by this deploy (SR-48: pinned, never
+      # "latest"). A rotation is a reviewed commit that bumps a number here,
+      # which also redeploys. Only names and numbers; no secret is in GitHub.
+      SECRET_VERSION_SUPABASE_KEY: "1"
+      SECRET_VERSION_SMTP_PASSWORD: "1"
+      SECRET_VERSION_IPHASH: "1"
+      EXPECTED_INGRESS: internal-and-cloud-load-balancing
+    steps:
+      # Fails before any credentials are minted.
+      - name: Check configuration
+        run: |
+          set -euo pipefail
+          fail=0
+          for v in PROJECT_ID REGION AR_REPOSITORY WIF_PROVIDER DEPLOYER_SA RUNTIME_SA GLOBAL_DAILY_CAP SMTP_USER SUPABASE_URL; do
+            if [ -z "${!v}" ]; then echo "::error::${v} is empty (repo variable not set)"; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          [[ "$GLOBAL_DAILY_CAP" =~ ^[1-9][0-9]{0,5}$ ]] \
+            || { echo "::error::GLOBAL_DAILY_CAP must be a positive integer"; exit 1; }
+          # The Workspace mailbox itself (agent@frontierdeploy.co), not a subdomain.
+          [[ "$SMTP_USER" =~ ^[a-z0-9._+-]+@frontierdeploy\.co$ ]] \
+            || { echo "::error::BACKEND_SMTP_USER must be a bare @frontierdeploy.co address"; exit 1; }
+          [[ "$SUPABASE_URL" =~ ^https://[a-z0-9]{20}\.supabase\.co$ ]] \
+            || { echo "::error::BACKEND_SUPABASE_URL must be https://<project-ref>.supabase.co (no path or trailing slash)"; exit 1; }
+          [[ "$RUNTIME_SA" =~ ^[a-z0-9-]+@${PROJECT_ID}\.iam\.gserviceaccount\.com$ ]] \
+            || { echo "::error::GCP_BACKEND_RUNTIME_SA must be a user-managed SA in ${PROJECT_ID}"; exit 1; }
+          if [ "$RUNTIME_SA" = "$DEPLOYER_SA" ]; then
+            echo "::error::runtime SA and deployer SA must differ"; exit 1
+          fi
+          for n in "$SECRET_VERSION_SUPABASE_KEY" "$SECRET_VERSION_SMTP_PASSWORD" "$SECRET_VERSION_IPHASH"; do
+            [[ "$n" =~ ^[1-9][0-9]*$ ]] || { echo "::error::secret versions must be pinned numbers"; exit 1; }
+          done
+          echo "Config OK: cap=${GLOBAL_DAILY_CAP}, smtp=${SMTP_USER}@${SMTP_HOST}:${SMTP_PORT}, runtime=${RUNTIME_SA}, supabase=${SUPABASE_URL}"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_BACKEND_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_BACKEND_DEPLOYER_SA }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      # The AR repo has immutable tags, so a re-run for the same commit must
+      # not push again: reuse the image already pushed for this SHA.
+      - name: Check for an existing image
+        id: existing
+        run: |
+          set -euo pipefail
+          image="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          if gcloud artifacts docker images describe "${image}:${GITHUB_SHA}" --format='value(image_summary.digest)' >/dev/null 2>&1; then
+            echo "::notice::${image}:${GITHUB_SHA} already exists (re-run); skipping build"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.existing.outputs.exists != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Only the immutable full-SHA tag is pushed (no :latest). Own cache
+      # scope, mode=min (final-image layers only).
+      - name: Build and push
+        if: steps.existing.outputs.exists != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: ${{ steps.existing.outputs.image }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=backend-deploy
+          cache-to: type=gha,scope=backend-deploy,mode=min
+
+      # Deploy by digest: the revision is pinned to exactly these bytes.
+      - name: Resolve image digest
+        id: image
+        env:
+          IMAGE: ${{ steps.existing.outputs.image }}
+        run: |
+          set -euo pipefail
+          digest=$(gcloud artifacts docker images describe "${IMAGE}:${GITHUB_SHA}" --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not resolve digest"; exit 1; }
+          echo "ref=${IMAGE}@${digest}" >> "$GITHUB_OUTPUT"
+          echo "Deploying ${IMAGE}:${GITHUB_SHA} = ${digest}"
+
+      # Rollback target, recorded BEFORE traffic moves (SR-66).
+      - name: Record serving revision
+        id: prev
+        run: |
+          set -euo pipefail
+          prev=$(gcloud run services describe "$SERVICE" \
+                   --region "$REGION" --project "$PROJECT_ID" --format=json 2>/dev/null \
+                 | jq -r '[.status.traffic[]? | select((.percent // 0) > 0)]
+                          | sort_by(-.percent) | .[0].revisionName // empty') || prev=""
+          echo "Currently serving: ${prev:-<none>}"
+          echo "revision=${prev}" >> "$GITHUB_OUTPUT"
+
+      # Full declared config on every deploy, so a console edit is reverted
+      # by the next deploy. Explicit runtime SA (never the default compute
+      # SA). Invoker access (--no-invoker-iam-check) is set once at bootstrap:
+      # it needs run.services.setIamPolicy, which this deployer does not have.
+      - name: Deploy to Cloud Run
+        id: deploy
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE_REF" \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --service-account "$RUNTIME_SA" \
+            --ingress "$EXPECTED_INGRESS" \
+            --no-default-url \
+            --port 8080 \
+            --cpu 1 --memory 512Mi --cpu-throttling \
+            --concurrency 40 --timeout 30 \
+            --min-instances 0 --max-instances 3 \
+            --set-secrets "SUPABASE_SERVICE_ROLE_KEY=api-supabase-key:${SECRET_VERSION_SUPABASE_KEY},SMTP_PASSWORD=api-smtp-password:${SECRET_VERSION_SMTP_PASSWORD},IP_HASH_KEY=api-iphash-key:${SECRET_VERSION_IPHASH}" \
+            --set-env-vars "NODE_ENV=production,GLOBAL_DAILY_CAP=${GLOBAL_DAILY_CAP},SMTP_HOST=${SMTP_HOST},SMTP_PORT=${SMTP_PORT},SMTP_USER=${SMTP_USER},NOTIFY_FROM=${SMTP_USER},APP_VERSION=${GITHUB_SHA},SUPABASE_URL=${SUPABASE_URL}" \
+            --quiet
+
+      # SR-59 / AC-20 drift check: the live service must have exactly the
+      # security-relevant settings this workflow declares.
+      - name: Check deployed configuration
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          svc=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format=json)
+          fail=0
+          check() { if [ "$2" != "$3" ]; then echo "::error::$1 is '$2', want '$3'"; fail=1; else echo "ok  $1 = $2"; fi; }
+          check ingress "$(jq -r '.metadata.annotations["run.googleapis.com/ingress"] // "all"' <<<"$svc")" "$EXPECTED_INGRESS"
+          check "service account" "$(jq -r '.spec.template.spec.serviceAccountName // ""' <<<"$svc")" "$RUNTIME_SA"
+          check "max instances" "$(jq -r '.spec.template.metadata.annotations["autoscaling.knative.dev/maxScale"] // ""' <<<"$svc")" "3"
+          check image "$(jq -r '.spec.template.spec.containers[0].image' <<<"$svc")" "$IMAGE_REF"
+          check "unpinned secret refs" "$(jq -r '[.spec.template.spec.containers[0].env[]? | select(.valueFrom.secretKeyRef) | select(.valueFrom.secretKeyRef.key == "latest")] | length' <<<"$svc")" "0"
+          check "mounted secrets" "$(jq -r '[.spec.template.spec.containers[0].env[]? | select(.valueFrom.secretKeyRef) | .name] | sort | join(",")' <<<"$svc")" "IP_HASH_KEY,SMTP_PASSWORD,SUPABASE_SERVICE_ROLE_KEY"
+          envval() { jq -r --arg n "$1" '[.spec.template.spec.containers[0].env[]? | select(.name == $n) | .value // ""] | .[0] // ""' <<<"$svc"; }
+          check "SMTP host:port" "$(envval SMTP_HOST):$(envval SMTP_PORT)" "${SMTP_HOST}:${SMTP_PORT}"
+          check "SMTP user" "$(envval SMTP_USER)" "$SMTP_USER"
+          check "NOTIFY_FROM" "$(envval NOTIFY_FROM)" "$SMTP_USER"
+          check "serving revision" "$(jq -r '[.status.traffic[]? | select((.percent // 0) == 100)] | .[0].revisionName // ""' <<<"$svc")" "$(jq -r '.status.latestReadyRevisionName' <<<"$svc")"
+          if [ "$(jq -r '.metadata.annotations["run.googleapis.com/default-url-disabled"] // "false"' <<<"$svc")" = "true" ]; then
+            echo "ok  default run.app URL disabled"
+          else
+            echo "::warning::default run.app URL not reported as disabled; the smoke test checks it is unreachable"
+          fi
+          [ "$fail" -eq 0 ] || exit 1
+
+      # Through the load balancer, as a visitor reaches it. Traffic has
+      # already moved; on failure the next step prints the rollback command.
+      - name: Smoke test through the load balancer
+        run: |
+          set -euo pipefail
+          hdr() { grep -i "^$2:" "$1" | head -n1 | cut -d' ' -f2- | tr -d '\r'; }
+
+          # /api/healthz on both hostnames: 200, this commit, API headers.
+          for base in "$SITE_URL" "$WWW_URL"; do
+            why="not attempted"
+            for attempt in $(seq 1 12); do
+              code=$(curl -sS -o body.txt -D headers.txt -w '%{http_code}' --max-time 15 \
+                       "${base}/api/healthz?smoke=${GITHUB_SHA::7}") || code=000
+              version=$(jq -r '.version // empty' body.txt 2>/dev/null || true)
+              if [ "$code" != "200" ]; then why="HTTP ${code}"
+              elif [ "$version" != "$GITHUB_SHA" ]; then why="version '${version}'"
+              elif [ "$(hdr headers.txt cache-control)" != "no-store" ] || [ "$(hdr headers.txt x-robots-tag)" != "noindex" ]; then
+                why="API headers missing (CDN or wrong backend?)"
+              else why=""; break
+              fi
+              echo "attempt ${attempt}: ${base}/api/healthz: ${why}"
+              sleep 10
+            done
+            [ -z "$why" ] || { echo "::error::${base}/api/healthz: ${why}"; exit 1; }
+            echo "ok  ${base}/api/healthz serves ${GITHUB_SHA::7}"
+          done
+
+          # POST reaches the API (not the frontend): no Origin -> JSON 403.
+          # Rejected before any DB or provider call; stores nothing.
+          code=$(curl -sS -o body.txt -w '%{http_code}' --max-time 15 -X POST \
+                   -H 'Content-Type: application/json' --data '{}' "${SITE_URL}/api/enquiries") || code=000
+          if [ "$code" != "403" ] || [ "$(jq -c . body.txt 2>/dev/null)" != '{"error":"forbidden"}' ]; then
+            echo "::error::POST /api/enquiries without Origin: HTTP ${code} $(head -c 100 body.txt)"; exit 1
+          fi
+          echo "ok  POST /api/enquiries routed to the API (403 without Origin)"
+
+          # The frontend is unaffected (AC-20, AC-S5).
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${SITE_URL}/") || code=000
+          [ "$code" = "200" ] || { echo "::error::${SITE_URL}/ returned ${code}"; exit 1; }
+          echo "ok  ${SITE_URL}/ 200"
+
+          # AC-20: no run.app URL may answer. With --no-default-url there is
+          # usually none to test; any URL that is listed must be refused.
+          svc=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format=json)
+          urls=$(jq -r '[.status.url // empty] + ((.metadata.annotations["run.googleapis.com/urls"] // "[]") | fromjson) | unique | .[]' <<<"$svc")
+          for u in $urls; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${u}/api/healthz") || code=000
+            case "$code" in
+              403|404|000) echo "ok  ${u} not reachable (${code})" ;;
+              *) echo "::error::${u}/api/healthz returned ${code}; the LB bypass is open"; exit 1 ;;
+            esac
+          done
+          [ -n "$urls" ] || echo "ok  no run.app URL is published"
+
+      - name: Rollback instructions
+        if: failure() && steps.deploy.outcome == 'success'
+        env:
+          PREV_REVISION: ${{ steps.prev.outputs.revision }}
+        run: |
+          echo "::error::Post-deploy checks failed; the new backend revision is serving 100% of /api traffic."
+          if [ -n "$PREV_REVISION" ]; then
+            echo "Roll back (backend only; the frontend is not touched):"
+            echo "  gcloud run services update-traffic ${SERVICE} --region ${REGION} --project ${PROJECT_ID} --to-revisions=${PREV_REVISION}=100"
+            echo "Traffic then stays PINNED to ${PREV_REVISION}; after the fix is deployed, restore with:"
+            echo "  gcloud run services update-traffic ${SERVICE} --region ${REGION} --project ${PROJECT_ID} --to-latest"
+          else
+            echo "No earlier serving revision was recorded; list candidates with:"
+            echo "  gcloud run revisions list --service ${SERVICE} --region ${REGION} --project ${PROJECT_ID}"
+          fi

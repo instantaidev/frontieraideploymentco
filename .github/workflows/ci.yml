@@ -64,7 +64,8 @@ jobs:
           push: false
           load: true
           tags: frontier-ai-frontend:ci
-          build-args: GIT_SHA=${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           cache-from: type=gha,scope=ci
           cache-to: type=gha,scope=ci,mode=max
 
@@ -110,9 +111,37 @@ jobs:
           [ "$(hdr h-index.txt cache-control)" = "no-cache" ] \
             || { echo "::error::/ Cache-Control is '$(hdr h-index.txt cache-control)'"; exit 1; }
 
-          # Hashed asset (its own location block: catches add_header inheritance loss)
-          asset=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' index.html | head -n1)
-          [ -n "$asset" ] || { echo "::error::no /assets/index-*.js in index.html"; exit 1; }
+          # Privacy page: second static entry, 200 on /privacy itself (no
+          # 301), same headers and no-cache on every spelling of the URL.
+          for p in /privacy /privacy/ /privacy/index.html; do
+            fetch "$p" 200 h-privacy.txt
+            check_security_headers h-privacy.txt "$p"
+            [ "$(hdr h-privacy.txt cache-control)" = "no-cache" ] \
+              || { echo "::error::${p} Cache-Control is '$(hdr h-privacy.txt cache-control)'"; exit 1; }
+            grep -q '<title>Privacy policy' body.tmp \
+              || { echo "::error::${p} did not serve the privacy page"; exit 1; }
+          done
+
+          # Terms and cookie policy: same rules as /privacy. Titles aren't
+          # fixed yet, so require a non-empty <title> that differs from the
+          # homepage's: /terms/ falls through to the SPA fallback (200 with
+          # the homepage shell) if the page is missing from the build.
+          title() { grep -oE '<title>[^<]*</title>' "$1" | head -n1 | sed -E 's#</?title>##g; s/^[[:space:]]+|[[:space:]]+$//g' || true; }
+          home_title=$(title index.html)
+          for p in /terms /terms/ /terms/index.html /cookies /cookies/ /cookies/index.html; do
+            fetch "$p" 200 h-legal.txt
+            check_security_headers h-legal.txt "$p"
+            [ "$(hdr h-legal.txt cache-control)" = "no-cache" ] \
+              || { echo "::error::${p} Cache-Control is '$(hdr h-legal.txt cache-control)'"; exit 1; }
+            t=$(title body.tmp)
+            [ -n "$t" ] && [ "$t" != "$home_title" ] \
+              || { echo "::error::${p} did not serve its own page (title: '${t}')"; exit 1; }
+          done
+
+          # Hashed entry script (its own location block: catches add_header
+          # inheritance loss). First /assets/*.js in the HTML = the module entry.
+          asset=$(grep -oE '/assets/[A-Za-z0-9_.-]+\.js' index.html | head -n1)
+          [ -n "$asset" ] || { echo "::error::no /assets/*.js in index.html"; exit 1; }
           fetch "$asset" 200 h-asset.txt -H 'Accept-Encoding: gzip'
           check_security_headers h-asset.txt "$asset"
           [ "$(hdr h-asset.txt content-encoding)" = "gzip" ] \
@@ -139,4 +168,169 @@ jobs:
           [ "$(hdr h-redirect.txt location)" = "/assets/" ] \
             || { echo "::error::/assets redirects to '$(hdr h-redirect.txt location)'"; exit 1; }
 
-          echo "Container OK: uid=${uid}; headers + exact CSP on /, ${asset}, /assets/ 404, /version.txt; version=${GITHUB_SHA}"
+          # Bundle scan (security.md SR-54): nothing Supabase-, DB- or
+          # secret-shaped may reach the browser. Deliberately NOT a bare
+          # "supabase": the privacy policy names Supabase as a processor.
+          mkdir -p site
+          docker cp web:/usr/share/nginx/html/. site/
+          if grep -rnoEa 'supabase\.co|eyJ|sb_secret_|sb_publishable_|postgres(ql)?://|(^|[^A-Za-z0-9_])re_[A-Za-z0-9]{20}' \
+               --exclude='*.gz' site; then
+            echo "::error::secret-like or Supabase value in the built site (SR-54)"; exit 1
+          fi
+
+          echo "Container OK: uid=${uid}; headers + exact CSP on /, /privacy(/), /terms(/), /cookies(/), ${asset}, /assets/ 404, /version.txt; bundle scan clean; version=${GITHUB_SHA}"
+
+  # Frontend unit + component tests (Vitest, jsdom). Includes the AC-33
+  # contract test, which reads backend/src/messages.js from the full checkout,
+  # so a backend-only PR that rewords a message also runs (and can fail) this.
+  # No network, no services. Check name in the PR: "Frontend unit tests".
+  frontend-unit:
+    name: Frontend unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26" # same major as the Build and audit job / Dockerfile build stage
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit and component tests
+        run: npm test
+
+  # Frontend end-to-end (Playwright + axe) against the production build served
+  # by `vite preview`, with /api proxied to the real backend app (backend/src,
+  # in-process harness) on a local Supabase stack. Mail (Gmail SMTP in
+  # production) is a local mock inside the harness, so Mailpit stays excluded
+  # below; no secrets, no GitHub vars.
+  # Runs on its own runner, so it never shares a database with the Backend
+  # job's DB tests. Check name in the PR: "Frontend e2e".
+  frontend-e2e:
+    name: Frontend e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Same pin as backend-test.yml; bump both files together.
+      SUPABASE_CLI_VERSION: "3.7.0"
+      SUPABASE_CLI_SHA256: d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1
+    steps:
+      # supabase/config.toml binds host ports 54320-54329, inside Linux's
+      # ephemeral range (32768-60999). An outbound connection (npm, docker
+      # pulls) can be auto-assigned one of them, and `supabase start` then
+      # fails with "failed to bind host port ... 54322: address already in
+      # use". Reserve the range before any network-heavy step so the kernel
+      # never hands these ports out as ephemeral source ports.
+      - name: Reserve local Supabase ports
+        working-directory: .
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # the harness runs backend/src in-process; backend engines = 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --ignore-scripts
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Supabase CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tarball="supabase_${SUPABASE_CLI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" \
+            "https://github.com/supabase/cli/releases/download/v${SUPABASE_CLI_VERSION}/${tarball}"
+          echo "${SUPABASE_CLI_SHA256}  ${tarball}" | sha256sum -c -
+          mkdir -p supabase-cli
+          tar -xzf "$tarball" -C supabase-cli supabase
+          echo "${RUNNER_TEMP}/supabase-cli" >> "$GITHUB_PATH"
+
+      # Same slim stack as the Backend job: Postgres, PostgREST, Kong, GoTrue.
+      - name: Start local Supabase and apply migrations
+        run: |
+          set -euo pipefail
+          supabase --version
+          # A connection opened before the reservation may still hold a port.
+          for _ in $(seq 1 30); do
+            [ -z "$(ss -Htan '( sport >= :54320 and sport <= :54329 )')" ] && break
+            sleep 1
+          done
+          ss -Htanp '( sport >= :54320 and sport <= :54329 )' || true
+          supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase db reset
+
+      # The e2e backend harness reaches the local stack through supabase-js: API URL + the local
+      # (well-known, non-production) service_role key, read from the CLI.
+      # Masked anyway so no key-shaped value appears in logs.
+      - name: Export local Supabase URL and service_role key
+        working-directory: .
+        run: |
+          set -euo pipefail
+          status=$(supabase status -o json)
+          url=$(jq -r '.API_URL // empty' <<<"$status")
+          key=$(jq -r '.SERVICE_ROLE_KEY // .SECRET_KEY // empty' <<<"$status")
+          [ -n "$url" ] && [ -n "$key" ] || { echo "::error::supabase status returned no API_URL or service_role key"; exit 1; }
+          echo "::add-mask::${key}"
+          { echo "SUPABASE_URL=${url}"; echo "SUPABASE_SERVICE_ROLE_KEY=${key}"; } >> "$GITHUB_ENV"
+
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      # playwright.config.js starts the backend harness and both preview
+      # servers (4173 and the backend-down build on 4174) itself.
+      - name: E2E tests
+        working-directory: frontend
+        run: npm run test:e2e
+
+      # Traces/screenshots of failed tests (test data only). The output dir is
+      # under a dot-directory, which upload-artifact skips unless told not to.
+      - name: Upload Playwright results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results
+          path: frontend/node_modules/.playwright/test-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Backend PR check (task 001). Same reusable workflow the backend deploy
+  # runs before deploying: tests on a local Supabase stack, the audit gate,
+  # the image build and the container smoke test. No paths filter, for the
+  # same required-check reason as above. Check name in the PR:
+  # "Backend / Test, audit and container smoke".
+  backend:
+    name: Backend
+    uses: ./.github/workflows/backend-test.yml
+    permissions:
+      contents: read

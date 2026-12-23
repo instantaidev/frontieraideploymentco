@@ -15,6 +15,7 @@ RUN npm ci
 # Build the static assets into /app/dist, then precompress text assets so
 # nginx can serve them with gzip_static instead of compressing per request.
 COPY . .
+
 RUN npm run build \
  && find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.json' \) \
       -exec gzip -9 -k {} +

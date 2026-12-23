@@ -19,6 +19,10 @@
   --color-pastel-blush: #f1ccd3;
   --color-pastel-yellow: #f1e3ae;
 
+  /* — states — */
+  --color-focus: var(--color-black);   /* peach on white is 1.75:1; ink is 18.9:1 */
+  --color-error: #a3271f;              /* 7.3:1 on white, 6.6:1 on the surface */
+
   /* — surfaces and text (re-pointed inside .section-dark) — */
   --color-bg: #ffffff;
   --color-surface: #f7f3ef;
@@ -50,8 +54,14 @@
 
   /* Page rhythm */
   --shell-max: 1200px;
+  --content-max: 960px;   /* inner content blocks: sized to their content, centred in the shell */
   --shell-pad: clamp(20px, 5vw, 72px);
   --nav-offset: 152px;
+
+  /* Inset dark panels (hero, DeploymentOS): a contained card, not full-bleed. */
+  --panel-gutter: 24px;    /* page background visible left/right of the panel */
+  --panel-gap: 24px;       /* page background visible above/below the panel */
+  --panel-radius: 28px;
 }
 
 /* Dark sections swap the surface tokens; every component class below reads
@@ -63,8 +73,24 @@
   --color-text-muted: rgb(255 255 255 / 0.72);
   --color-text-strong: #ffffff;
   --color-border: var(--color-charcoal);
+  --color-focus: var(--color-accent);   /* peach is 11.1:1 on #0d0d0d */
   background: var(--color-bg);
   color: var(--color-text);
+}
+
+/* The dark sections, Contact and the closing CTA band sit as inset rounded
+   panels on the white page (each keeps its own background): outer
+   width matches the shell column (1200px max) with a gutter either side, and
+   the inner .shell padding keeps the 960px content blocks clear of the edges. */
+#top.section-dark,
+#os.section-dark,
+.contact,
+.cta-band,
+.site-footer {
+  width: calc(100% - 2 * var(--panel-gutter));
+  max-width: var(--shell-max);
+  margin: var(--panel-gap) auto;
+  border-radius: var(--panel-radius);
 }
 
 /* — base — */
@@ -108,7 +134,7 @@ a:hover { color: var(--color-gray-mid); }
 img { display: block; max-width: 100%; }
 
 :focus { outline: none; }
-:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 ::selection { background: var(--color-accent); color: var(--color-black); }
 
 @media (prefers-reduced-motion: reduce) {
@@ -180,12 +206,59 @@ img { display: block; max-width: 100%; }
   color: var(--color-text);
   caret-color: var(--color-black);
   background: #ffffff;
-  border: 1px solid var(--color-border);
+  /* Mid-grey, not --color-border: the input edge needs 3:1 (1.4.11). */
+  border: 1px solid var(--color-gray-mid);
   border-radius: var(--radius-md);
 }
-.input:hover { border-color: var(--color-gray-mid); }
+.input:hover { border-color: var(--color-black); }
 .input:focus-visible { border-color: var(--color-black); outline-offset: 0; }
 textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-body); }
+
+/* The inset shadow makes the invalid border look 2px, so the cue is shape as
+   well as colour (1.4.1); the text message is the primary cue. */
+.input[aria-invalid='true'] {
+  border-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
+}
+
+.field-optional { font-weight: 400; }
+
+.field-error {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--color-error);
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--color-text-muted);
+}
+
+/* Honeypot: off-screen rather than display:none, which some bots skip. */
+.hp-field {
+  position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* — tags — */
 .tag {
@@ -242,14 +315,37 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 }
 .section-dark .eyebrow { color: var(--color-text-muted); }
 
-.section-head {
+/* Section intros (eyebrow, title, lede) are centred; body content below stays left. */
+.section-head,
+.section-intro {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
   margin-bottom: 48px;
+  text-align: center;
 }
+.section-intro > * { margin-inline: auto; }
+.section-intro > :last-child { margin-bottom: 0; }
+
+/* Centred eyebrows mirror the accent line on the right so the label sits on centre. */
+.section-head .eyebrow,
+.section-intro .eyebrow,
+.industries > .eyebrow,
+.model > .eyebrow { justify-content: center; }
+.section-head .eyebrow::after,
+.section-intro .eyebrow::after,
+.industries > .eyebrow::after,
+.model > .eyebrow::after {
+  content: '';
+  width: 22px;
+  height: 3px;
+  flex: none;
+  background: var(--color-accent);
+}
+
+.industries > .section-title,
+.model > .section-title { text-align: center; }
 
 .section-title {
   font-size: clamp(30px, 3.4vw, 44px);
@@ -261,7 +357,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 .section-lede {
   font-size: 16px;
   line-height: 28px;
-  max-width: 44ch;
+  max-width: 52ch;
   margin: 0;
   color: var(--color-text-muted);
 }
@@ -297,6 +393,21 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   color: var(--color-black);
 }
 .nav-brand:hover { color: var(--color-gray-mid); }
+
+/* Logo mark: the original badge (peach F on a 3:2 black rectangle,
+   public/logo-mark.svg), inline before the wordmark so it stays attached to
+   the first word when the name wraps. Sized by height in em so it tracks the
+   wordmark's font-size at every breakpoint and sits at about the cap height;
+   width follows from the 1536x1024 width/height attributes (no layout shift).
+   vertical-align centres the badge on the capital letters (cap centre is
+   ~0.34em above the baseline). Square corners, as in the original. */
+.nav-brand-mark {
+  display: inline-block;
+  height: 0.8em;
+  width: auto;
+  margin-right: 0.24em;
+  vertical-align: -0.06em;
+}
 
 /* Plain links carry their own class rather than being matched by a blanket
    `.site-nav a`, which out-specified both .btn-primary and .nav-brand. */
@@ -366,12 +477,13 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 }
 
 /* ── hero + stats (one dark opening block) ────────────────────────────── */
-.hero { padding-block: 96px 72px; }
+.hero { padding-block: 96px 72px; text-align: center; }
 
 .hero-kicker {
   display: flex;
   align-items: center;
   gap: 10px;
+  justify-content: center;
   margin: 0 0 28px;
   font-size: 13px;
   font-weight: 600;
@@ -380,7 +492,8 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   text-transform: uppercase;
   color: var(--color-accent);
 }
-.hero-kicker::before {
+.hero-kicker::before,
+.hero-kicker::after {
   content: '';
   width: 10px;
   height: 10px;
@@ -392,7 +505,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   font-size: clamp(42px, 6.2vw, 80px);
   line-height: 1.08;
   letter-spacing: -0.015em;
-  margin: 0 0 0 -0.02em;
+  margin: 0;
 }
 .hero-title span { display: block; }
 .hero-title .accent { color: var(--color-accent); }
@@ -401,7 +514,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   font-size: 19px;
   line-height: 32px;
   max-width: 56ch;
-  margin: 36px 0 0;
+  margin: 36px auto 0;
   color: var(--color-text-muted);
 }
 
@@ -410,6 +523,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   gap: 12px;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   margin-top: 32px;
 }
 
@@ -421,6 +535,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   gap: 40px 32px;
   padding-top: 56px;
   border-top: 1px solid var(--color-border);
+  text-align: center;
 }
 
 .stat-value {
@@ -445,10 +560,19 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 /* ── services ─────────────────────────────────────────────────────────── */
 .services { padding-block: 88px 64px; }
 
+.services-list,
+.os-grid,
+.model-grid,
+.about-grid,
+.contact-grid {
+  max-width: var(--content-max);
+  margin-inline: auto;
+}
+
 .service-row {
   display: grid;
-  grid-template-columns: 56px minmax(0, 320px) minmax(0, 1fr);
-  gap: 20px clamp(24px, 4vw, 64px);
+  grid-template-columns: 40px minmax(0, 280px) minmax(0, 1fr);
+  gap: 20px clamp(24px, 4vw, 48px);
   align-items: baseline;
   padding: 28px 0;
   border-top: 1px solid var(--color-border);
@@ -486,17 +610,24 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   font-size: 16px;
   line-height: 28px;
   max-width: 54ch;
-  margin: 0 0 48px;
+  margin: 0 auto 48px;
+  text-align: center;
   color: var(--color-text-muted);
 }
 
+/* Flex-wrap with fixed-share cards so an incomplete last row sits centred. */
 .industries-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: clamp(24px, 3vw, 40px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 32px;
+  max-width: var(--content-max);
+  margin-inline: auto;
 }
 
 .industry {
+  flex: 0 0 calc((100% - 64px) / 3);
+  min-width: 0;
   background: var(--color-surface);
   padding: 24px 24px 28px;
   border-top: 3px solid var(--color-accent);
@@ -511,6 +642,28 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   font-size: 21px;
   line-height: 27px;
   margin: 0 0 10px;
+}
+
+/* Applications: compact chips, white on the card surface so the pastel top
+   rule stays the only colour cue per sector. */
+.industry-apps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+}
+
+.industry-app {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  padding: 4px 10px;
+  color: var(--color-text-strong);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 
 .industry-body,
@@ -528,7 +681,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 /* Hairline grid: the mid-gray shows through the 1px gaps. */
 .os-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   background: var(--color-gray-mid);
   border: 1px solid var(--color-gray-mid);
@@ -538,6 +691,10 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   background: var(--color-charcoal);
   padding: 28px 28px 32px;
 }
+/* An odd card left alone on the last row spans it, so the hairline grid
+   never shows a gray hole (7 layers = 3 + 3 + 1 at three columns). */
+.os-card:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+.os-card-body { max-width: 62ch; }
 
 .os-card-index {
   font-size: 13px;
@@ -558,7 +715,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 /* ── how we work ──────────────────────────────────────────────────────── */
 .model { padding-block: 88px 64px; }
 
-.model-title { margin-bottom: 48px; max-width: 24ch; }
+.model-title { margin: 0 auto 48px; max-width: 24ch; }
 
 .model-grid {
   display: grid;
@@ -642,15 +799,19 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   margin-bottom: 44px;
 }
 
+/* Nine employers: a fixed 3 x 3 so every row is full and no grey gap-colour
+   cell shows through; drops to a single column on phones (see 480px query). */
 .employer-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   background: var(--color-border);
   border: 1px solid var(--color-border);
 }
 
 .employer {
+  min-width: 0;
+  overflow-wrap: break-word;
   background: var(--color-surface);
   padding: 16px 14px;
   font-family: var(--font-heading);
@@ -660,10 +821,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 }
 
 /* ── contact ──────────────────────────────────────────────────────────── */
-.contact {
-  background: var(--color-surface);
-  border-top: 1px solid var(--color-border);
-}
+.contact { background: var(--color-surface); }
 .contact .shell { padding-block: 88px; }
 
 .contact-title { margin: 0 0 24px; max-width: 20ch; }
@@ -707,6 +865,9 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 
 .contact-form { display: grid; gap: 20px; }
 
+/* Both live regions stay rendered (AC-6); empty, they collapse to 0 height. */
+.contact-feedback { display: grid; gap: 0; }
+
 .contact-submit {
   display: flex;
   align-items: center;
@@ -715,22 +876,111 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 }
 
 .contact-sent {
+  display: block;
+  margin: 0;
+  padding: 12px 16px;
   font-size: 15px;
+  line-height: 24px;
   font-weight: 600;
   color: var(--color-text-strong);
   background: var(--color-pastel-mint);
-  padding: 6px 12px;
+  border-left: 3px solid var(--color-black);
+}
+
+.contact-error {
+  display: block;
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--color-text-strong);
+  background: var(--color-pastel-blush);
+  border-left: 3px solid var(--color-error);
+}
+.contact-error strong { font-weight: 700; }
+.contact-error a {
+  color: var(--color-text-strong);
+  text-decoration: underline;
+}
+.contact-error a:hover { color: var(--color-gray-mid); }
+
+/* Busy: keeps full colour so "Sending…" stays legible; focus is kept
+   because the button is aria-disabled, not disabled (AC-2). */
+.btn-primary[aria-disabled='true'] { cursor: progress; }
+.btn-primary[aria-disabled='true']:hover { background: var(--color-black); }
+
+.contact-privacy {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  max-width: 52ch;
+  color: var(--color-text-muted);
+}
+
+.contact-privacy a,
+.policy-body a,
+.policy-list a {
+  color: var(--color-text-strong);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.contact-privacy a:hover,
+.policy-body a:hover,
+.policy-list a:hover { color: var(--color-gray-mid); }
+
+/* ── privacy policy page ──────────────────────────────────────────────── */
+.policy {
+  background: var(--color-bg);
+  border-top: 1px solid var(--color-border);
+}
+
+.policy-shell { padding-block: 72px 88px; }
+
+.policy-title { margin: 0 0 12px; }
+
+.policy-meta {
+  font-size: 14px;
+  color: var(--color-text-muted);
+  margin: 0 0 40px;
+}
+
+.policy-heading {
+  font-size: 23px;
+  line-height: 29px;
+  margin: 40px 0 12px;
+}
+
+.policy-body,
+.policy-list li {
+  font-size: 17px;
+  line-height: 29px;
+  color: var(--color-text-muted);
+  max-width: 68ch;
+}
+.policy-body { margin: 0 0 12px; }
+.policy-list { padding-left: 1.25em; margin: 0 0 12px; }
+
+.policy-draft {
+  background: var(--color-pastel-yellow);
+  color: var(--color-text-strong);
+  font-weight: 600;
+  padding: 12px 16px;
+  border-left: 3px solid var(--color-black);
+  margin: 0 0 32px;
+  max-width: 68ch;
 }
 
 /* ── closing band ─────────────────────────────────────────────────────── */
 .cta-band { background: var(--color-accent); color: var(--color-black); }
-.cta-band .shell { padding-block: 96px; }
+.cta-band .shell { padding-block: 96px; text-align: center; }
 
 .cta-band-title {
   font-size: clamp(34px, 4.2vw, 56px);
   line-height: 1.12;
   letter-spacing: -0.01em;
-  margin: 0 0 0 -0.02em;
+  margin: 0;
   color: var(--color-black);
 }
 .cta-band-title span { display: block; }
@@ -747,37 +997,297 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 .cta-band .btn-secondary:hover { background: rgb(20 20 20 / 0.08); color: var(--color-black); }
 
 /* ── footer ───────────────────────────────────────────────────────────── */
+/* The last inset panel (black, after the peach CTA band). The panel clips the
+   oversized wordmark; focusable elements sit inside the shell padding, so
+   their focus rings are never clipped. */
 .site-footer {
-  max-width: var(--shell-max);
-  margin: 0 auto;
-  padding: 48px var(--shell-pad);
+  position: relative;
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* Faint 48px grid, fading out toward the bottom. On a pseudo-element so the
+   mask does not fade the content. */
+.site-footer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 70%);
+  mask-image: linear-gradient(to bottom, #000 0%, transparent 70%);
+}
+
+.footer-shell {
+  position: relative;
+  z-index: 1;
+  padding-block: 72px 0;
+}
+
+.footer-top {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 40px var(--space-8);
+  padding-bottom: 56px;
+}
+
+.footer-brand {
+  flex: 1 1 420px;
+  max-width: 560px;
+}
+
+.site-footer .footer-brand-link {
+  display: inline-block;
+  min-height: 24px;
+  font-family: var(--font-heading);
+  font-weight: var(--font-heading-weight);
+  font-size: 22px;
+  line-height: 1.2;
+  color: #ffffff;
+}
+.site-footer .footer-brand-link:hover { color: var(--color-accent); }
+
+.footer-brand-mark {
+  display: inline-block;
+  height: 0.8em;
+  width: auto;
+  margin-right: 0.3em;
+  vertical-align: -0.06em;
+  /* The logo's black rectangle is ~1.1:1 on #0d0d0d; the ring outlines it. */
+  box-shadow: 0 0 0 1px var(--color-charcoal);
+}
+
+/* A <p>, not a heading (it repeats the h1), so set the heading face here. */
+.footer-tagline {
+  margin: 28px 0 0;
+  font-family: var(--font-heading);
+  font-weight: var(--font-heading-weight);
+}
+.footer-tagline span { display: block; }
+.footer-tagline .accent { color: var(--color-accent); }
+
+.footer-lede {
+  font-size: 16px;
+  line-height: 28px;
+  color: var(--color-text-muted);
+  max-width: 44ch;
+  margin: 20px 0 0;
+}
+
+.footer-contact {
+  flex: 0 1 280px;
+  display: grid;
+  gap: 28px;
+  align-content: start;
+}
+
+.footer-cta {
+  min-height: 44px;
+  padding-inline: 20px;
+}
+
+.footer-contact-list {
+  margin: 0;
+  display: grid;
   gap: 16px;
+}
+
+.footer-contact-item {
+  border-top: 1px solid var(--color-border);
+  padding-top: 12px;
+}
+
+.footer-contact-label {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.footer-contact-item dd { margin: 0; }
+
+.site-footer .footer-contact-item a {
+  font-size: 17px;
+  line-height: 25px;
+  color: #ffffff;
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+.site-footer .footer-contact-item a:hover { color: var(--color-accent); }
+
+/* Hairline column rules: 1px grid gaps over a charcoal background (as .os-grid). */
+.footer-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--color-charcoal);
+  border-block: 1px solid var(--color-charcoal);
+}
+
+.footer-col {
+  background: var(--color-black-deep);
+  padding: 32px 24px 36px 0;
+}
+.footer-col + .footer-col { padding-left: 24px; }
+
+.footer-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;   /* plain-text Company heading aligns with the linked ones */
+  margin: 0 0 18px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.footer-heading::before {
+  content: '';
+  width: 22px;
+  height: 3px;
+  flex: none;
+  background: var(--color-accent);
+}
+.footer-col:nth-child(2) .footer-heading::before { background: var(--color-pastel-blue); }
+.footer-col:nth-child(3) .footer-heading::before { background: var(--color-pastel-mint); }
+.footer-col:nth-child(4) .footer-heading::before { background: var(--color-pastel-blush); }
+.footer-col:nth-child(5) .footer-heading::before { background: var(--color-pastel-yellow); }
+
+.site-footer .footer-heading a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: inherit;
+}
+
+.footer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.site-footer .footer-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--color-text-muted);
+}
+
+.site-footer .footer-link,
+.site-footer .footer-heading a,
+.site-footer .footer-brand-link,
+.site-footer .footer-contact-item a {
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+
+.site-footer .footer-link:hover,
+.site-footer .footer-link:active,
+.site-footer .footer-heading a:hover,
+.site-footer .footer-heading a:active {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.footer-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 24px;
+  padding-block: 24px;
   font-size: 14px;
   line-height: 24px;
   color: var(--color-text-muted);
 }
 
-.footer-links {
-  display: flex;
-  gap: 24px;
-  flex-wrap: wrap;
-  justify-content: center;
+.footer-copy { margin: 0; }
+
+/* Decorative wordmark cut off by the panel's bottom edge. A real element with
+   aria-hidden, not a pseudo-element (screen readers read `content`). */
+.footer-mega {
+  position: relative;
+  z-index: 1;
+  margin: 8px 0 -0.12em;
+  padding-inline: var(--shell-pad);
+  font-family: var(--font-heading);
+  font-weight: var(--font-heading-weight);
+  font-size: clamp(64px, 18vw, 248px);
+  line-height: 0.8;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  color: var(--color-charcoal);
+  user-select: none;
+  pointer-events: none;
 }
-.site-footer a { color: var(--color-text-muted); }
-.site-footer a:hover { color: var(--color-black); }
+.footer-mega-f { color: #fcc69b; }   /* the logo SVG's peach, matching the badge */
+
+@media (prefers-reduced-motion: reduce) {
+  .site-footer .footer-link,
+  .site-footer .footer-heading a,
+  .site-footer .footer-brand-link,
+  .site-footer .footer-contact-item a { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .site-footer { border: 1px solid CanvasText; }
+  .site-footer::before { display: none; }
+}
 
 /* ── responsive ───────────────────────────────────────────────────────── */
 @media (max-width: 1024px) {
   :root { --nav-offset: 128px; }
   .nav-brand { font-size: 38px; }
+
+  .footer-shell { padding-top: 56px; }
+  .footer-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .footer-col,
+  .footer-col + .footer-col { padding: 28px 20px 32px; }
+  .footer-col:nth-child(odd) { padding-left: 0; }
+  /* Five columns in a 2-up grid: the odd one out spans the row, so no empty
+     charcoal cell shows through the hairline grid. */
+  .footer-col:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+
+@media (max-width: 900px) {
+  .industry { flex-basis: calc((100% - 32px) / 2); }
+
+  .os-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .os-card:last-child:nth-child(3n + 1) { grid-column: auto; }
+  .os-card:last-child:nth-child(2n + 1) { grid-column: 1 / -1; }
+}
+
+@media (max-width: 600px) {
+  .os-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 720px) {
-  :root { --nav-offset: 110px; }
+  :root {
+    --nav-offset: 110px;
+    --panel-gutter: 16px;
+    --panel-gap: 16px;
+    --panel-radius: 20px;
+  }
 
   .site-nav {
     justify-content: flex-start;
@@ -799,10 +1309,37 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   .hero { padding-block: 64px 48px; }
   .stats { padding-block: 0 64px; }
 
+  .industry { flex-basis: 100%; }
+
   .service-row {
     grid-template-columns: 40px minmax(0, 1fr);
     gap: 8px 16px;
     padding: 24px 0;
   }
   .service-body { grid-column: 2; }
+
+  .contact-submit .btn { width: 100%; }
+
+  .policy-shell { padding-block: 48px 64px; }
+  .policy-heading { margin-top: 32px; }
+
+  .footer-shell { padding-top: 48px; }
+  .footer-contact { flex-basis: 100%; }
+  .footer-cta { width: 100%; }
+  .footer-col,
+  .footer-col + .footer-col { padding: 24px 16px 28px; }
+  .footer-col:nth-child(odd) { padding-left: 0; }
+  .footer-bottom {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .employer-grid { grid-template-columns: minmax(0, 1fr); }
+
+  .footer-nav { grid-template-columns: minmax(0, 1fr); }
+  .footer-col,
+  .footer-col + .footer-col,
+  .footer-col:nth-child(odd) { padding: 20px 0 24px; }
 }

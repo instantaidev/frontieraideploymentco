@@ -4,12 +4,15 @@ function About() {
   return (
     <section className="about" id="about">
       <div className="shell">
+        <div className="section-intro">
+          <span className="eyebrow">About us</span>
+          <h2 className="section-title about-title">
+            Built by people who have already shipped this
+          </h2>
+        </div>
+
         <div className="about-grid">
           <div>
-            <span className="eyebrow">About us</span>
-            <h2 className="section-title about-title">
-              Built by people who have already shipped this
-            </h2>
             <p className="about-body">
               We are a small, senior team — engineers and operators trained at IIT, IIIT, IISc,
               BITS Pilani and IIM, who have spent their careers taking systems from prototype to

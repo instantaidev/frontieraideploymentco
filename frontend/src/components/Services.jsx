@@ -14,7 +14,7 @@ function Services() {
         </p>
       </div>
 
-      <div>
+      <div className="services-list">
         {services.map((service, index) => (
           <div className="service-row" key={service.id}>
             <p className="service-index">{String(index + 1).padStart(2, '0')}</p>

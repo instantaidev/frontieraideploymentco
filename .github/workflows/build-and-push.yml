@@ -71,12 +71,33 @@ jobs:
           file: ./frontend/Dockerfile
           push: true
           tags: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_tag }}
-          build-args: GIT_SHA=${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=deploy
           cache-to: type=gha,scope=deploy,mode=min
+
+      # Last gate before traffic moves: scan the exact image that will be
+      # deployed (SR-54). Fails on anything Supabase-, DB- or secret-shaped.
+      # Not a bare "supabase": the privacy policy legitimately names
+      # Supabase as a processor.
+      - name: Scan image bundle
+        env:
+          SHA_TAG: ${{ steps.vars.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          docker pull --quiet "${IMAGE}:${SHA_TAG}" >/dev/null
+          cid=$(docker create "${IMAGE}:${SHA_TAG}")
+          mkdir -p site
+          docker cp "${cid}:/usr/share/nginx/html/." site/
+          docker rm "$cid" >/dev/null
+          if grep -rnoEa 'supabase\.co|eyJ|sb_secret_|sb_publishable_|postgres(ql)?://|(^|[^A-Za-z0-9_])re_[A-Za-z0-9]{20}' \
+               --exclude='*.gz' site; then
+            echo "::error::secret-like value or Supabase reference in the bundle"; exit 1
+          fi
+          echo "Bundle scan clean"
 
       # Rollback target, recorded BEFORE traffic moves: the revision currently
       # receiving the most traffic. Empty on the very first deploy.
@@ -125,7 +146,7 @@ jobs:
           cid=$(docker create "${IMAGE}:${SHA_TAG}")
           docker cp "${cid}:/usr/share/nginx/html/index.html" expected.html
           docker rm "$cid" >/dev/null
-          asset=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' expected.html | head -n1)
+          asset=$(grep -oE '/assets/[A-Za-z0-9_.-]+\.js' expected.html | head -n1)
           title=$(grep -oE '<title>[^<]*</title>' expected.html | head -n1)
           if [ -z "$asset" ] || [ -z "$title" ]; then
             echo "::error::could not read asset name / title from the built image"; exit 1

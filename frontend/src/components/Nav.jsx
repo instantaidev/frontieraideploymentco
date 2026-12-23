@@ -57,6 +57,14 @@ function Nav() {
   return (
     <header className="site-nav" ref={navRef}>
       <a className="nav-brand" href="#top">
+        <img
+          className="nav-brand-mark"
+          src="/logo-mark.svg"
+          alt=""
+          aria-hidden="true"
+          width="1536"
+          height="1024"
+        />
         {company.name}
       </a>
 

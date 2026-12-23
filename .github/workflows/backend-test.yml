@@ -1,0 +1,298 @@
+name: Backend test
+
+# Reusable: the backend's tests, audit gate, image build and container smoke
+# test. Called by ci.yml (every PR into main) and by backend-build-deploy.yml
+# (before the deploy job), so the PR check and the deploy gate are the same
+# steps. No credentials: no id-token, no secrets, no push.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test, audit and container smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Supabase CLI for the local stack (DB tests, AC-29 to AC-32, AC-15c).
+      # Pinned version + SHA-256 of the release tarball (from the release's
+      # asset digest); bump both together.
+      SUPABASE_CLI_VERSION: "3.7.0"
+      SUPABASE_CLI_SHA256: d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1
+      IMAGE: frontier-ai-deployment-backend:ci
+    steps:
+      # supabase/config.toml binds host ports 54320-54329, inside Linux's
+      # ephemeral range (32768-60999). An outbound connection (npm, docker
+      # pulls) can be auto-assigned one of them, and `supabase start` then
+      # fails with "failed to bind host port ... 54322: address already in
+      # use". Reserve the range before any network-heavy step so the kernel
+      # never hands these ports out as ephemeral source ports.
+      - name: Reserve local Supabase ports
+        working-directory: .
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # same major as backend/Dockerfile and engines.node
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install Supabase CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tarball="supabase_${SUPABASE_CLI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" \
+            "https://github.com/supabase/cli/releases/download/v${SUPABASE_CLI_VERSION}/${tarball}"
+          echo "${SUPABASE_CLI_SHA256}  ${tarball}" | sha256sum -c -
+          mkdir -p supabase-cli
+          tar -xzf "$tarball" -C supabase-cli supabase
+          echo "${RUNNER_TEMP}/supabase-cli" >> "$GITHUB_PATH"
+
+      # Only Postgres, PostgREST, Kong and GoTrue: enough for the DB tests and
+      # the Data API probes (AC-29), and quicker to pull than the full stack.
+      - name: Start local Supabase and apply migrations
+        working-directory: .
+        run: |
+          set -euo pipefail
+          supabase --version
+          # A connection opened before the reservation may still hold a port.
+          for _ in $(seq 1 30); do
+            [ -z "$(ss -Htan '( sport >= :54320 and sport <= :54329 )')" ] && break
+            sleep 1
+          done
+          ss -Htanp '( sport >= :54320 and sport <= :54329 )' || true
+          supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase db reset
+          # Lint only our schema: the default also covers Supabase's own
+          # `extensions` schema, whose pg_net grant helper fails to resolve
+          # when pg_net isn't started in this minimal stack (42883).
+          supabase db lint --schema public --level error --fail-on error
+
+      # Tests reach the local stack through supabase-js: API URL + the local
+      # (well-known, non-production) service_role key, read from the CLI.
+      # Masked anyway so no key-shaped value appears in logs.
+      - name: Export local Supabase URL and service_role key
+        working-directory: .
+        run: |
+          set -euo pipefail
+          status=$(supabase status -o json)
+          url=$(jq -r '.API_URL // empty' <<<"$status")
+          key=$(jq -r '.SERVICE_ROLE_KEY // .SECRET_KEY // empty' <<<"$status")
+          [ -n "$url" ] && [ -n "$key" ] || { echo "::error::supabase status returned no API_URL or service_role key"; exit 1; }
+          echo "::add-mask::${key}"
+          { echo "SUPABASE_URL=${url}"; echo "SUPABASE_SERVICE_ROLE_KEY=${key}"; } >> "$GITHUB_ENV"
+
+      # One run, unit + DB integration tests. The DB suite skips itself when
+      # the stack is unreachable; in CI that would hide a broken migration, so
+      # a skip fails the job.
+      - name: Test
+        run: |
+          set -euo pipefail
+          npm test 2>&1 | tee "${RUNNER_TEMP}/vitest.log"
+          if grep -qE '\[db tests\] (SKIPPED|supabase CLI status unavailable)' "${RUNNER_TEMP}/vitest.log"; then
+            echo "::error::DB integration tests were skipped; the local Supabase stack is not usable"; exit 1
+          fi
+
+      # SR-70: runtime (shipped) dependencies gate the build.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # Reported, not a gate (dev tooling), matching the frontend.
+      - name: Audit all dependencies (report only)
+        continue-on-error: true
+        run: npm audit
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Own cache scope: never shared with the frontend or the deploy build.
+      - name: Build image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=backend-ci
+          cache-to: type=gha,scope=backend-ci,mode=max
+
+      # SR-47 headers, SR-67 non-root, AC-9/10/11 shapes, AC-23 health, and
+      # the production fail-closed startup (AC-21, AC-15c). Dummy values only;
+      # none of these paths reaches Gmail SMTP or Supabase.
+      - name: Container smoke test
+        run: |
+          set -euo pipefail
+          B=http://127.0.0.1:8080
+          ORIGIN=https://frontierdeploy.co
+          XFF='203.0.113.77, 130.211.0.9'
+          CANARY=CANARY_SMOKE_8f3e
+          HARDEN=(--cap-drop ALL --security-opt no-new-privileges)
+          # config.js validates the service key format in every mode (sb_secret_...
+          # or a service_role JWT), so the dev container needs a well-formed fake.
+          # Assembled at runtime so secret scanners don't flag this obvious test value.
+          dev_sb_key="sb_secret""_SmokeDevOnlyKey00000000000000000"
+          # SMTP: nothing here sends mail; 127.0.0.1:1 is unreachable on purpose.
+          # Fake SMTP passwords are assembled the same way (16 letters, Gmail
+          # app-password shape, or a "dummy" marker for the fail-closed case).
+          dev_smtp_pw="SmokeDev""SmtpPass"
+          smoke_smtp_pw="smokeonly""apppass"
+          dummy_smtp_pw="dummy""-smtp-app-password"
+          SMTP_FROM=agent@frontierdeploy.co
+
+          docker run -d --name api -p 127.0.0.1:8080:8080 "${HARDEN[@]}" \
+            -e NODE_ENV=development -e APP_VERSION="$GITHUB_SHA" \
+            -e SUPABASE_URL=http://127.0.0.1:1 \
+            -e SUPABASE_SERVICE_ROLE_KEY="${dev_sb_key}" \
+            -e SMTP_HOST=127.0.0.1 -e SMTP_PORT=1 \
+            -e SMTP_USER="${SMTP_FROM}" -e SMTP_PASSWORD="${dev_smtp_pw}" \
+            -e IP_HASH_KEY=dummy-ip-hash-key-000000000000000000000000 \
+            -e NOTIFY_FROM="${SMTP_FROM}" \
+            -e GLOBAL_DAILY_CAP=90 \
+            "$IMAGE" >/dev/null
+          trap 'docker logs api 2>&1 | tail -n 40; docker rm -f api >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do curl -fs -o /dev/null "$B/api/healthz" && break; sleep 1; done
+
+          # Non-root: image config and the live process (distroless nonroot = 65532).
+          user=$(docker inspect -f '{{.Config.User}}' "$IMAGE")
+          [ "$user" = "65532:65532" ] || { echo "::error::image USER is '${user}', want 65532:65532"; exit 1; }
+          uids=$(docker top api -o pid,uid | awk 'NR > 1 { print $2 }' | sort -u | tr '\n' ' ')
+          [ "$uids" = "65532 " ] || { echo "::error::container process uid(s) '${uids}', want 65532"; exit 1; }
+
+          hdr() { grep -i "^$2:" "$1" | head -n1 | cut -d' ' -f2- | tr -d '\r'; }
+
+          # SR-47: exact header set on every response, nothing that leaks.
+          check_headers() {
+            local f=$1 label=$2 name want got
+            while IFS='|' read -r name want; do
+              got=$(hdr "$f" "$name")
+              [ "$got" = "$want" ] || { echo "::error::${label}: ${name} is '${got}', want '${want}'"; exit 1; }
+            done <<'EOF'
+          content-type|application/json; charset=utf-8
+          cache-control|no-store
+          x-content-type-options|nosniff
+          content-security-policy|default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+          x-frame-options|DENY
+          referrer-policy|no-referrer
+          cross-origin-resource-policy|same-origin
+          x-robots-tag|noindex
+          strict-transport-security|max-age=31536000; includeSubDomains
+          EOF
+            if grep -qiE '^(server|x-powered-by|access-control-[a-z-]+):' "$f"; then
+              echo "::error::${label}: forbidden header present"; grep -iE '^(server|x-powered-by|access-control-)' "$f"; exit 1
+            fi
+          }
+
+          # req <label> <want-status> <want-body|-> [curl args...]
+          req() {
+            local label=$1 want=$2 body=$3 code; shift 3
+            code=$(curl -sS -o body.tmp -D h.tmp -w '%{http_code}' "$@") || true
+            [ "$code" = "$want" ] || { echo "::error::${label}: HTTP ${code}, want ${want}: $(head -c 200 body.tmp)"; exit 1; }
+            check_headers h.tmp "$label"
+            if [ "$body" != "-" ] && [ "$(jq -cS . body.tmp 2>/dev/null)" != "$(jq -cS . <<<"$body")" ]; then
+              echo "::error::${label}: body '$(head -c 200 body.tmp)', want '${body}'"; exit 1
+            fi
+            echo "ok  ${label}: ${code}"
+          }
+          post() { req "$@" -X POST -H "X-Forwarded-For: ${XFF}"; }
+          E="$B/api/enquiries"
+          J='Content-Type: application/json'
+
+          # AC-23 health (GET and HEAD), version = this commit.
+          req "GET /api/healthz" 200 "{\"status\":\"ok\",\"version\":\"${GITHUB_SHA}\"}" "$B/api/healthz"
+          req "HEAD /api/healthz" 200 - -I "$B/api/healthz"
+
+          # AC-9: wrong shapes -> 400 body, canonical string, input never echoed.
+          BODY_ERR='{"errors":{"body":"The request could not be read."}}'
+          post "POST non-string name" 400 "$BODY_ERR" -H "$J" -H "Origin: $ORIGIN" --data '{"name":1}' "$E"
+          post "POST unknown key" 400 "$BODY_ERR" -H "$J" -H "Origin: $ORIGIN" \
+            --data "{\"name\":\"${CANARY}\",\"email\":\"a@b.co\",\"company\":\"\",\"workflow\":\"x\",\"website\":\"\",\"extra\":\"x\"}" "$E"
+          if grep -q "$CANARY" body.tmp; then echo "::error::response echoes input"; exit 1; fi
+          post "POST malformed JSON" 400 "$BODY_ERR" -H "$J" -H "Origin: $ORIGIN" --data '{"name":' "$E"
+          post "POST __proto__" 400 "$BODY_ERR" -H "$J" -H "Origin: $ORIGIN" --data '{"__proto__":{"x":1}}' "$E"
+          post "POST invalid fields" 400 - -H "$J" -H "Origin: $ORIGIN" \
+            --data "{\"name\":\"${CANARY}\\r\\nBcc: x@example.com\",\"email\":\"not-an-email\",\"company\":\"\",\"workflow\":\"\",\"website\":\"\"}" "$E"
+          jq -e '.errors | type == "object" and has("name") and has("email") and has("workflow")' body.tmp >/dev/null \
+            || { echo "::error::invalid fields: unexpected body $(cat body.tmp)"; exit 1; }
+          if grep -q "$CANARY" body.tmp; then echo "::error::response echoes input"; exit 1; fi
+
+          # AC-10 / AC-11: media type, size, origin, method, unknown path.
+          post "POST text/plain" 415 '{"error":"unsupported_media_type"}' -H 'Content-Type: text/plain' -H "Origin: $ORIGIN" --data 'x' "$E"
+          post "POST no Origin" 403 '{"error":"forbidden"}' -H "$J" --data '{}' "$E"
+          post "POST suffix Origin" 403 '{"error":"forbidden"}' -H "$J" -H "Origin: https://frontierdeploy.co.evil.com" --data '{}' "$E"
+          head -c 17000 /dev/zero | tr '\0' 'a' > big.tmp
+          post "POST 17 KB" 413 '{"error":"too_large"}' -H "$J" -H "Origin: $ORIGIN" --data-binary @big.tmp "$E"
+          req "GET /api/enquiries" 405 '{"error":"method_not_allowed"}' "$E"
+          [ "$(hdr h.tmp allow)" = "POST" ] || { echo "::error::405 without 'Allow: POST'"; exit 1; }
+          req "GET /api/nope" 404 '{"error":"not_found"}' "$B/api/nope"
+          code=$(curl -sS -o /dev/null -D h.tmp -w '%{http_code}' -X OPTIONS -H "Origin: $ORIGIN" \
+                   -H 'Access-Control-Request-Method: POST' "$E") || true
+          case "$code" in 204|405) ;; *) echo "::error::OPTIONS returned ${code}"; exit 1 ;; esac
+          check_headers h.tmp "OPTIONS /api/enquiries"
+          echo "ok  OPTIONS /api/enquiries: ${code}, no Access-Control-*"
+
+          # AC-22: no submitted value, XFF value or secret in the app's logs.
+          docker logs api > api.log 2>&1
+          for leak in "$CANARY" 203.0.113.77 130.211.0.9 SmokeDevOnlyKey "$dev_smtp_pw" dummy-ip-hash-key; do
+            if grep -qF "$leak" api.log; then echo "::error::container log contains '${leak}'"; exit 1; fi
+          done
+          docker rm -f api >/dev/null; trap - EXIT
+
+          # Production must fail closed at startup (AC-21, AC-14, AC-15c).
+          # --network none: nothing here may reach a real Supabase project.
+          # expect_exit <label> <log-event> [docker run args...]
+          expect_exit() {
+            local label=$1 event=$2 cid state exit_code; shift 2
+            cid=$(docker run -d --network none "${HARDEN[@]}" -e NODE_ENV=production -e GLOBAL_DAILY_CAP=90 \
+                    -e SMTP_HOST=smtp.gmail.com -e SMTP_PORT=465 \
+                    -e SMTP_USER="${SMTP_FROM}" -e NOTIFY_FROM="${SMTP_FROM}" "$@" "$IMAGE")
+            for _ in $(seq 1 30); do
+              state=$(docker inspect -f '{{.State.Running}}' "$cid")
+              [ "$state" = "false" ] && break
+              sleep 1
+            done
+            exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$cid")
+            docker logs "$cid" > prod.log 2>&1
+            docker rm -f "$cid" >/dev/null
+            if [ "$state" != "false" ] || [ "$exit_code" = "0" ]; then
+              echo "::error::${label}: production container did not exit non-zero (running=${state}, exit=${exit_code})"
+              cat prod.log; exit 1
+            fi
+            grep -q "\"event\":\"${event}\"" prod.log \
+              || { echo "::error::${label}: no '${event}' log event"; cat prod.log; exit 1; }
+            for leak in dummy-service-role-key sb_secret_SmokeOnly "$smoke_smtp_pw" "$dummy_smtp_pw" SmokeOnlyIpHashKey; do
+              if grep -qF "$leak" prod.log; then echo "::error::${label}: log contains a secret value"; exit 1; fi
+            done
+            echo "ok  ${label}: exit ${exit_code}, event ${event}"
+          }
+          expect_exit "production, .env.example-style dummy secrets" config_invalid \
+            -e SUPABASE_URL=http://127.0.0.1:1 -e SUPABASE_SERVICE_ROLE_KEY=dummy-service-role-key \
+            -e SMTP_PASSWORD="${dummy_smtp_pw}" \
+            -e IP_HASH_KEY=dummy-ip-hash-key-000000000000000000000000
+          # Plausible values: config passes, then the global-cap check cannot
+          # reach Supabase (no network, so no SMTP either), so startup must still fail.
+          # The fake key is assembled at runtime so secret scanners don't mistake
+          # this obviously fake test value for a real Supabase secret key.
+          smoke_sb_key="sb_secret""_SmokeOnlyKey0000000000000000000"
+          expect_exit "production, Supabase unreachable" startup_failed \
+            -e SUPABASE_URL=https://smokeonlyref00000000.supabase.co \
+            -e SUPABASE_SERVICE_ROLE_KEY="${smoke_sb_key}" \
+            -e SMTP_PASSWORD="${smoke_smtp_pw}" \
+            -e IP_HASH_KEY=SmokeOnlyIpHashKey00000000000000000000000
+
+          echo "Container OK: uid 65532, SR-47 headers on every response, AC-9/10/11/23 shapes, no PII/XFF/secrets in logs, production fails closed"

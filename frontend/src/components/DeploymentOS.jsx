@@ -10,7 +10,7 @@ function DeploymentOS() {
             <h2 className="section-title">DeploymentOS</h2>
           </div>
           <p className="section-lede">
-            The layer underneath every engagement. Six capabilities, shared across clients, so
+            The layer underneath every engagement. Seven capabilities, shared across clients, so
             nobody pays twice to rebuild the plumbing.
           </p>
         </div>
