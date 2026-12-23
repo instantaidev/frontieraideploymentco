@@ -59,3 +59,42 @@ updates:
       # node-version must change with it).
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+
+  # Backend service (task 001, SR-71). Same cadence and cooldown as the
+  # frontend; its own PRs so a backend bump never rebuilds the frontend.
+  - package-ecosystem: npm
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kolkata
+    cooldown:
+      default-days: 5
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(backend-npm)"
+    groups:
+      backend-npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kolkata
+    cooldown:
+      default-days: 5
+    commit-message:
+      prefix: "deps(backend-docker)"
+    groups:
+      backend-base-images:
+        patterns: ["*"]
+    ignore:
+      # Stay on Node 24 LTS (engines.node ">=24 <25"); the node build stage
+      # and the distroless nodejs24 runtime move together, deliberately, with
+      # backend-test.yml's node-version.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

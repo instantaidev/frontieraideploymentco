@@ -3,7 +3,7 @@
 
 export const company = {
   name: 'Frontier AI Deployment Company',
-  email: 'hello@frontierdeploy.co',
+  email: 'agent@frontierdeploy.co',
   site: 'frontierdeploy.co',
   siteUrl: 'https://frontierdeploy.co',
   ctaLabel: 'Book a deployment call',
@@ -12,7 +12,7 @@ export const company = {
 export const stats = [
   { value: '7', label: 'Services, strategy to AI Ops' },
   { value: '8', label: 'Industries with AI-native products' },
-  { value: '6', label: 'DeploymentOS layers under every build' },
+  { value: '7', label: 'DeploymentOS layers under every build' },
   { value: '1', label: 'Team accountable end to end' },
 ]
 
@@ -59,41 +59,79 @@ export const industries = [
     id: 'bfsi',
     title: 'BFSI',
     body: 'Underwriting, KYC remediation and surveillance copilots that hold up to the regulator.',
+    applications: [
+      'Underwriting copilot',
+      'KYC remediation',
+      'Surveillance copilots',
+    ],
   },
   {
     id: 'manufacturing',
     title: 'Manufacturing',
     body: 'Yield, quality inspection and maintenance agents wired to the plant floor, not a dashboard.',
+    applications: [
+      'Yield optimisation',
+      'Quality inspection',
+      'Maintenance agents',
+    ],
   },
   {
     id: 'aerospace',
     title: 'Aerospace',
     body: 'Airworthiness documentation, MRO triage and compliance evidence assembled automatically.',
+    applications: [
+      'Airworthiness documentation',
+      'MRO triage',
+      'Compliance evidence',
+    ],
   },
   {
     id: 'defence',
     title: 'Defence',
     body: 'Sovereign, air-gapped deployments with full provenance on every model and prompt.',
+    applications: [
+      'Sovereign, air-gapped deployment',
+      'Model and prompt provenance',
+    ],
   },
   {
     id: 'retail',
     title: 'Retail',
     body: 'Assortment, pricing and service agents that read the catalogue as well as your buyers do.',
+    applications: [
+      'Assortment planning',
+      'Pricing agents',
+      'Service agents',
+    ],
   },
   {
     id: 'supply-chain',
     title: 'Supply Chain',
     body: 'Demand sensing and exception handling that resolves the disruption instead of reporting it.',
+    applications: [
+      'Demand sensing',
+      'Exception handling',
+    ],
   },
   {
     id: 'logistics',
     title: 'Logistics',
     body: 'Dispatch, yard and freight-audit agents working the queue in real time.',
+    applications: [
+      'Dispatch agents',
+      'Yard management',
+      'Freight audit',
+    ],
   },
   {
     id: 'real-estate',
     title: 'Real Estate',
     body: 'Lease abstraction, diligence and portfolio intelligence over documents nobody has read.',
+    applications: [
+      'Lease abstraction',
+      'Due diligence',
+      'Portfolio intelligence',
+    ],
   },
 ]
 
@@ -127,6 +165,11 @@ export const osLayers = [
     id: 'fde-model',
     title: 'FDE-Led Deployment Model',
     body: 'Forward-deployed engineers inside your team — the delivery method, made part of the stack.',
+  },
+  {
+    id: 'agentic-ai-factory',
+    title: 'Agentic AI Factory',
+    body: 'A repeatable line for building, evaluating and shipping agents — shared tools, templates and guardrails, so every new agent starts from a production-ready base.',
   },
 ]
 
@@ -162,10 +205,126 @@ export const employers = [
   'Okta',
 ]
 
-export const footerLinks = [
-  { href: '#services', label: 'Services' },
-  { href: '#products', label: 'Industries' },
-  { href: '#os', label: 'DeploymentOS' },
+// Section links are fragment-only so that on the homepage they stay
+// same-document scrolls even when the URL has a query string
+// (/?utm_source=…). Footer prefixes them with its `linkBase` prop ('/' on
+// /privacy), and App.jsx scrolls to the hash after the first render.
+//
+// Footer "Company" column. The Services / Industries / DeploymentOS columns
+// are built in Footer.jsx from `services`, `industries` and `osLayers`.
+export const footerCompanyLinks = [
+  { href: '#model', label: 'How we work' },
   { href: '#about', label: 'About' },
   { href: '#contact', label: 'Contact' },
 ]
+
+// Footer "Legal" column: one static page each (separate Vite entries, see
+// vite.config.js). Privacy Policy is the only footer link named "Privacy".
+export const legalLinks = [
+  { href: '/terms', label: 'Terms of Service' },
+  { href: '/cookies', label: 'Cookie Policy' },
+  { href: '/privacy', label: 'Privacy Policy' },
+]
+
+// Slim header shared by the legal pages (LegalHeader.jsx).
+export const legalHeaderCopy = { backLink: 'Back to the homepage' }
+
+// Contact form copy (design.md §4.1–4.3). `{email}` is rendered as a mailto:
+// link to company.email. The field-error strings are also the canonical 400
+// messages the backend returns verbatim (requirements.md "API contract"); the
+// form shows a server message only if it is one of these exact strings.
+export const contactForm = {
+  fields: {
+    name: { label: 'Name', placeholder: 'Your name' },
+    email: { label: 'Work email', placeholder: 'you@company.com' },
+    company: { label: 'Company', placeholder: 'Company and industry' },
+    workflow: { label: 'The workflow', placeholder: 'What runs badly today, and who feels it' },
+  },
+  optionalMarker: '(optional)',
+  honeypotLabel: 'Website',
+  buttonIdle: 'Send it over',
+  buttonBusy: 'Sending…',
+  success:
+    'Thanks — your message has reached our engineers. We reply within two working days.',
+  counter: {
+    many: '{n} characters left',
+    one: '1 character left',
+    none: 'No characters left',
+  },
+  errors: {
+    name: {
+      required: 'Enter your name.',
+      tooLong: 'Shorten your name to 100 characters or fewer.',
+      invalidChars: 'Remove line breaks and special characters from your name.',
+    },
+    email: {
+      required: 'Enter your work email.',
+      invalid: 'Enter an email address in the form name@company.com.',
+      tooLong: 'Shorten the email address to 254 characters or fewer.',
+    },
+    company: {
+      tooLong: 'Shorten the company name to 200 characters or fewer.',
+      invalidChars: 'Remove line breaks and special characters from the company name.',
+    },
+    workflow: {
+      required: 'Describe the workflow — a sentence or two is enough.',
+      tooLong: 'Shorten this to 5,000 characters or fewer — one paragraph is enough.',
+      invalidChars: 'Remove unsupported invisible characters from the description.',
+    },
+  },
+  alerts: {
+    rateLimited: {
+      lead: 'Your message was not sent.',
+      body: 'We have received several messages from your connection in a short time. Your text is still here — try again in a few minutes, or email us at {email}.',
+    },
+    serverError: {
+      lead: 'Your message was not sent.',
+      body: 'Something went wrong on our side. Your text is still here — try again in a minute, or email us at {email}.',
+    },
+    timeout: {
+      lead: 'Your message may not have been sent.',
+      body: 'Our server took too long to respond. Your text is still here — try again, or email us at {email}. If both arrive, we will reply once.',
+    },
+    offline: {
+      lead: 'Your message was not sent.',
+      body: 'Your device appears to be offline. Your text is still here — try again once you are back online, or email us at {email}.',
+    },
+    unreachable: {
+      lead: 'Your message was not sent.',
+      body: 'We could not reach our server. Your text is still here — try again in a minute, or email us at {email}.',
+    },
+    generic: {
+      lead: 'Your message was not sent.',
+      body: 'Your text is still here — reload the page and try again, or email us at {email}.',
+    },
+  },
+  privacyNotice: {
+    before: 'We use these details only to reply to your enquiry; our ',
+    link: 'privacy policy',
+    newTab: ' (opens in a new tab)',
+    after: ' explains how we store them.',
+  },
+}
+
+// Release gate (AC-34): go-live requires status 'approved' and every
+// [bracketed] placeholder in data/privacyPolicy.js filled in. While 'draft',
+// /privacy shows a draft banner. The policy text itself lives in
+// data/privacyPolicy.js so it stays out of the homepage bundle (NFR performance).
+export const privacyPolicy = {
+  status: 'draft', // 'draft' | 'approved'
+  updated: '23 December 2026',
+}
+
+// Same release gate for the other legal pages: while not 'approved', the page
+// shows the draft banner. Text lives in data/termsOfService.js and
+// data/cookiePolicy.js; every [bracketed] item must be filled and counsel must
+// review before status becomes 'approved'.
+export const termsOfService = {
+  status: 'draft', // 'draft' | 'approved'
+  updated: '23 December 2026',
+}
+
+export const cookiePolicy = {
+  status: 'draft', // 'draft' | 'approved'
+  updated: '23 December 2026',
+}

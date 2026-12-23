@@ -17,6 +17,13 @@ function Industries() {
               {industry.title}
             </h3>
             <p className="industry-body">{industry.body}</p>
+            <ul className="industry-apps" aria-label={`${industry.title} applications`}>
+              {industry.applications.map((app) => (
+                <li className="industry-app" key={app}>
+                  {app}
+                </li>
+              ))}
+            </ul>
           </div>
         ))}
       </div>

@@ -29,3 +29,15 @@ coverage
 *credentials*.json
 *service-account*.json
 .gcloud
+
+# Tests and test tooling (N-4/N-11): not needed for `vite build`, and keeping
+# them out keeps the build stage (and the Actions layer cache) smaller.
+# Note: `npm ci` in the build stage still installs devDependencies from the
+# lockfile (vite itself is a devDependency).
+e2e
+**/*.test.*
+src/test
+playwright.config.*
+vitest.config.*
+test-results
+playwright-report

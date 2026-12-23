@@ -4,3 +4,11 @@ dist/
 .env.local
 .DS_Store
 *.log
+.claude/worktrees/
+
+# Env files that may hold real or production values (N-5). A committed
+# .env.production would be loaded by `vite build` and any VITE_* value in it
+# inlined into the public bundle. frontend/.env.development (public Cloudflare
+# test key) and .env.example stay tracked.
+.env.production*
+.env*.local
