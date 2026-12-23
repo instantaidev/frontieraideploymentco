@@ -19,9 +19,33 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(npm)"
+    # A dependency joins the FIRST group it matches, so the family groups come
+    # before the catch-all. Family groups include majors: these packages have
+    # peer/version coupling (react <-> react-dom, vitest <-> vite, ...) and a
+    # single-package major PR can never install on its own (ERESOLVE).
     groups:
-      # Minor/patch bumps land as one PR; majors (e.g. vite 5 -> 7) stay
-      # separate so each can be reviewed on its own.
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react*"
+          - "@testing-library/react"
+        update-types: [major, minor, patch]
+      vite-toolchain:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+          - "vitest"
+          - "@vitest/*"
+          - "jsdom"
+        update-types: [major, minor, patch]
+      playwright:
+        patterns:
+          - "@playwright/*"
+          - "@axe-core/*"
+        update-types: [major, minor, patch]
+      # Everything else: minor/patch in one PR; other majors stay separate so
+      # each can be reviewed on its own.
       npm-minor-and-patch:
         update-types: [minor, patch]
 
@@ -59,6 +83,11 @@ updates:
       # node-version must change with it).
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+      # nginx versioning: even minors (1.28, 1.30, ...) are "stable", odd
+      # minors (1.29, 1.31, ...) are "mainline". We only run stable, so skip
+      # mainline lines; the next even minor (e.g. 1.32) still gets proposed.
+      - dependency-name: nginxinc/nginx-unprivileged
+        versions: ["1.31.x", "1.33.x", "1.35.x", "1.37.x"]
 
   # Backend service (task 001, SR-71). Same cadence and cooldown as the
   # frontend; its own PRs so a backend bump never rebuilds the frontend.
@@ -74,7 +103,26 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(backend-npm)"
+    # First matching group wins; family groups before the catch-all.
     groups:
+      fastify:
+        patterns:
+          - "fastify"
+          - "@fastify/*"
+          - "fastify-*"
+        update-types: [minor, patch]
+      supabase-nodemailer:
+        patterns:
+          - "@supabase/*"
+          - "nodemailer"
+        update-types: [minor, patch]
+      # vitest and @vitest/coverage-v8 must share a major (peer pin), so their
+      # majors arrive together rather than as two un-installable PRs.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+        update-types: [major, minor, patch]
       backend-npm-minor-and-patch:
         update-types: [minor, patch]
 
