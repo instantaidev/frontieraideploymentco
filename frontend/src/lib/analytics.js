@@ -1,18 +1,18 @@
-// Google Analytics 4 behind the consent banner (task 005).
+// Google Analytics 4, on by default with an opt-out.
 //
-// - Nothing is loaded and nothing is sent to Google until the visitor
-//   accepts (consent.js record = granted). Then gtag.js is injected with
-//   createElement (no inline script: the CSP has no 'unsafe-inline').
+// - On every page load, unless the visitor has opted out (consent.js record =
+//   denied), gtag.js is injected with createElement (no inline script: the
+//   CSP has no 'unsafe-inline') and configured straight away.
 // - Disabled entirely when the measurement ID is empty, and in `vite dev`
 //   unless VITE_GA_DEBUG=1.
-// - track() is the only way components send events. It no-ops without
-//   consent and drops any event whose params could carry personal data
+// - track() is the only way components send events. It no-ops after an
+//   opt-out and drops any event whose params could carry personal data
 //   (form field names as keys, email-like values, long free text).
-// - Declining after accepting turns GA off for the rest of the page view and
-//   deletes the _ga* cookies.
+// - Opting out turns GA off for the rest of the page view (and later page
+//   views never load it) and deletes the _ga* cookies.
 
 import { analytics as analyticsData } from '../data/site.js'
-import { DENIED, GRANTED, readConsent, showBannerIfUndecided } from './consent.js'
+import { clearOptOut, isOptedOut } from './consent.js'
 
 const GTAG_SRC = 'https://www.googletagmanager.com/gtag/js?id='
 const SCRIPT_ID = 'ga-gtag'
@@ -36,7 +36,7 @@ export function isAnalyticsAvailable() {
 }
 
 export function canTrack() {
-  return isAnalyticsAvailable() && readConsent()?.value === GRANTED
+  return isAnalyticsAvailable() && !isOptedOut()
 }
 
 function gtag() {
@@ -133,7 +133,7 @@ function injectScript(id) {
   document.head.appendChild(script)
 }
 
-// Called on Accept, and on load when consent was granted earlier.
+// Called on page load (unless opted out) and on "Turn analytics back on".
 export function startAnalytics() {
   if (!isAnalyticsAvailable()) return false
   const id = config.measurementId
@@ -163,9 +163,9 @@ export function startAnalytics() {
   return true
 }
 
-// Called on Decline (including after an earlier Accept). gtag.js cannot be
-// unloaded, so the per-property kill switch and a consent update stop it for
-// the rest of this page view; later page views never load it.
+// Called on "Opt out of analytics". gtag.js cannot be unloaded, so the
+// per-property kill switch and a consent update stop it for the rest of this
+// page view; later page views never load it.
 export function stopAnalytics() {
   const id = config.measurementId
   if (id) {
@@ -204,17 +204,22 @@ export function deleteGaCookies(doc = document, hostname = window.location.hostn
 // Page bootstrap (main.jsx, legalEntry.jsx), before the first render.
 export function initAnalytics() {
   if (!isAnalyticsAvailable()) return
-  const choice = readConsent()
-  if (choice?.value === GRANTED) startAnalytics()
-  else if (choice?.value === DENIED) deleteGaCookies()
-  else showBannerIfUndecided()
+  if (isOptedOut()) {
+    deleteGaCookies()
+    return
+  }
+  // Any stored record that is not an opt-out (e.g. "granted" from the
+  // earlier consent banner) is stale: storage only ever records an opt-out.
+  clearOptOut()
+  startAnalytics()
 }
 
 // ── section views ────────────────────────────────────────────────────────
 // One section_view per section per page, when at least half of the section
 // is visible, or (for sections taller than the screen) when it fills at
-// least half of the viewport. A view seen before consent is not marked, so
-// it can still be counted after Accept. Returns a cleanup function.
+// least half of the viewport. A view seen while opted out is not marked, so
+// it can still be counted if analytics is turned back on. Returns a cleanup
+// function.
 export function observeSectionViews(ids, doc = document) {
   if (typeof IntersectionObserver === 'undefined') return () => {}
   const sent = new Set()

@@ -52,13 +52,14 @@ export async function dbRows(email) {
   }
 }
 
-// Analytics (task 005). The production build has GA4 on (default ID), so:
-// - every test gets a stored consent choice before any page script runs
-//   (default 'denied', so the banner does not cover the page); a test or
-//   describe can `test.use({ consent: null })` to see the first-visit banner,
-//   or 'granted' to start with analytics on;
+// Analytics. The production build has GA4 on (default ID) and loads it on
+// every page view unless the visitor has opted out, so:
+// - every test starts opted out by default (`consent: 'denied'` seeds the
+//   opt-out record before any page script runs), so unrelated tests see no
+//   third-party requests; a test or describe can `test.use({ consent: null })`
+//   to be a fresh visitor with analytics on;
 // - every request to a Google analytics host is answered locally with a stub
-//   (CI never talks to Google) and recorded in `googleRequests`.
+//   (tests never talk to Google) and recorded in `googleRequests`.
 export const CONSENT_KEY = 'fadc-consent-v1'
 export const GA_ID = 'G-PQNK9BQCCX'
 const GOOGLE_HOST_RE = /(^|\.)(googletagmanager\.com|google-analytics\.com|analytics\.google\.com)$/

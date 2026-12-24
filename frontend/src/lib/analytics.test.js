@@ -1,4 +1,4 @@
-// GA4 loader, track() consent gate and personal-data guard (task 005).
+// GA4 loader (on by default, opt-out), track() gate and personal-data guard.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   canTrack,
@@ -13,7 +13,7 @@ import {
   stopAnalytics,
   track,
 } from './analytics.js'
-import { getBannerState, writeConsent } from './consent.js'
+import { CONSENT_KEY, getSettingsState, writeOptOut } from './consent.js'
 import { TEST_ID, calls, events, gtagScript, resetAnalytics } from '../test/analyticsHelpers.js'
 
 beforeEach(() => resetAnalytics())
@@ -43,33 +43,30 @@ describe('config', () => {
   })
 })
 
-describe('track() without consent', () => {
-  it.each([
-    ['no choice', null],
-    ['declined', 'denied'],
-  ])('%s: no-op, nothing queued, no script', (_label, choice) => {
-    if (choice) writeConsent(choice)
+describe('track() after opting out / without analytics', () => {
+  it('opted out: no-op, nothing queued, no script', () => {
+    writeOptOut()
     expect(canTrack()).toBe(false)
     expect(track('cta_click', { cta_id: 'book_call', location: 'hero' })).toBe(false)
     expect(window.dataLayer).toBeUndefined()
     expect(gtagScript()).toBeNull()
   })
 
-  it('granted but analytics disabled (empty ID): no-op', () => {
+  it('analytics disabled (empty ID): no-op', () => {
     resetAnalytics({ measurementId: '' })
-    writeConsent('granted')
     expect(isAnalyticsAvailable()).toBe(false)
+    expect(canTrack()).toBe(false)
     expect(track('cta_click', { cta_id: 'x' })).toBe(false)
     expect(startAnalytics()).toBe(false)
+    initAnalytics()
     expect(window.dataLayer).toBeUndefined()
     expect(gtagScript()).toBeNull()
   })
 })
 
-describe('track() with consent', () => {
-  beforeEach(() => writeConsent('granted'))
-
+describe('track() by default (not opted out)', () => {
   it('sends the event with its params', () => {
+    expect(canTrack()).toBe(true)
     expect(track('cta_click', { cta_id: 'book_call', location: 'hero' })).toBe(true)
     expect(events()).toEqual([['event', 'cta_click', { cta_id: 'book_call', location: 'hero' }]])
   })
@@ -104,7 +101,6 @@ describe('track() with consent', () => {
 
 describe('startAnalytics / initAnalytics', () => {
   it('injects gtag.js via createElement with consent default and the privacy config', () => {
-    writeConsent('granted')
     window.history.replaceState(null, '', '/?utm_source=li&email=a%40b.co#contact')
     expect(startAnalytics()).toBe(true)
     const script = gtagScript()
@@ -133,43 +129,56 @@ describe('startAnalytics / initAnalytics', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('initAnalytics: no choice -> banner opens, nothing loaded', () => {
+  it('initAnalytics: first visit -> loads gtag on page load, stores nothing, opens no panel', () => {
     initAnalytics()
-    expect(getBannerState().open).toBe(true)
-    expect(gtagScript()).toBeNull()
-    expect(window.dataLayer).toBeUndefined()
+    expect(gtagScript()?.src).toBe(`https://www.googletagmanager.com/gtag/js?id=${TEST_ID}`)
+    expect(calls()[0]).toEqual([
+      'consent',
+      'default',
+      { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' },
+    ])
+    expect(calls().find(([kind]) => kind === 'config')[2]).toMatchObject({
+      anonymize_ip: true,
+      allow_google_signals: false,
+      allow_ad_personalization_signals: false,
+    })
+    expect(window.localStorage.length).toBe(0)
+    expect(getSettingsState().open).toBe(false)
   })
 
-  it('initAnalytics: previously granted -> loads gtag on page load, no banner', () => {
-    writeConsent('granted')
+  it('initAnalytics: a legacy "granted" record is removed and GA loads', () => {
+    window.localStorage.setItem(CONSENT_KEY, '{"value":"granted","ts":"2026-12-23T10:00:00.000Z"}')
     initAnalytics()
     expect(gtagScript()).not.toBeNull()
-    expect(getBannerState().open).toBe(false)
+    expect(window.localStorage.getItem(CONSENT_KEY)).toBeNull()
   })
 
-  it('initAnalytics: previously denied -> nothing loaded, no banner', () => {
-    writeConsent('denied')
+  it('initAnalytics: opted out -> nothing loaded, leftover _ga cookies deleted, record kept', () => {
+    writeOptOut()
+    document.cookie = '_ga=GA1.1.1.2; path=/'
     initAnalytics()
     expect(gtagScript()).toBeNull()
-    expect(getBannerState().open).toBe(false)
+    expect(window.dataLayer).toBeUndefined()
+    expect(document.cookie).toBe('')
+    expect(JSON.parse(window.localStorage.getItem(CONSENT_KEY)).value).toBe('denied')
   })
 
-  it('initAnalytics with analytics disabled: no banner at all', () => {
+  it('initAnalytics with analytics disabled: nothing loads', () => {
     resetAnalytics({ measurementId: '' })
     initAnalytics()
-    expect(getBannerState().open).toBe(false)
+    expect(gtagScript()).toBeNull()
+    expect(window.dataLayer).toBeUndefined()
   })
 })
 
 describe('stopAnalytics / deleteGaCookies', () => {
-  it('declining after accepting: consent update denied, kill switch, _ga* cookies deleted', () => {
+  it('opting out after load: consent update denied, kill switch, _ga* cookies deleted', () => {
     vi.useFakeTimers()
-    writeConsent('granted')
     startAnalytics()
     document.cookie = '_ga=GA1.1.123.456; path=/'
     document.cookie = `_ga_TEST12345=GS1.1.789; path=/`
     document.cookie = 'unrelated=keep; path=/'
-    writeConsent('denied')
+    writeOptOut()
     stopAnalytics()
     expect(calls().at(-1)).toEqual(['consent', 'update', { analytics_storage: 'denied' }])
     expect(window[`ga-disable-${TEST_ID}`]).toBe(true)

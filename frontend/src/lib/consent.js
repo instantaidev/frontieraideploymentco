@@ -1,28 +1,30 @@
-// Analytics consent record (task 005). Nothing is stored before the visitor
-// chooses; after they choose, one localStorage entry remembers the choice
-// (strictly necessary, see the Cookie Policy) and no cookie is set unless the
-// choice is "granted" (then Google Analytics sets its own):
+// Analytics opt-out record. Google Analytics runs on every page load unless
+// the visitor has opted out with "Cookie settings". Only an opt-out is
+// stored: one localStorage entry (strictly necessary, see the Cookie Policy):
 //
-//   fadc-consent-v1 = {"value":"granted"|"denied","ts":"<ISO 8601>"}
+//   fadc-consent-v1 = {"value":"denied","ts":"<ISO 8601>"}
 //
-// Also a tiny external store for the banner: whether it is open, and who
-// opened it (so focus can go back to the "Cookie settings" button).
+// Turning analytics back on removes the entry. Records from the earlier
+// consent-banner version ({"value":"granted",...}) count as "not opted out".
+//
+// Also a tiny external store for the Cookie settings panel: whether it is
+// open, and who opened it (so focus can go back to the "Cookie settings"
+// button).
 
 export const CONSENT_KEY = 'fadc-consent-v1'
-export const GRANTED = 'granted'
 export const DENIED = 'denied'
 
 function storage() {
   try {
     return window.localStorage
   } catch {
-    // Storage blocked (privacy modes, sandboxed frames): behave as "no choice".
+    // Storage blocked (privacy modes, sandboxed frames): behave as "not opted out".
     return null
   }
 }
 
-// Returns { value, ts } or null when there is no valid stored choice.
-export function readConsent() {
+// Returns { value: 'denied', ts } when the visitor has opted out, else null.
+export function readOptOut() {
   let raw
   try {
     raw = storage()?.getItem(CONSENT_KEY)
@@ -32,32 +34,40 @@ export function readConsent() {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw)
-    if (parsed && (parsed.value === GRANTED || parsed.value === DENIED)) {
-      return { value: parsed.value, ts: typeof parsed.ts === 'string' ? parsed.ts : null }
+    if (parsed && parsed.value === DENIED) {
+      return { value: DENIED, ts: typeof parsed.ts === 'string' ? parsed.ts : null }
     }
   } catch {
-    // fall through: unreadable record counts as no choice
+    // fall through: an unreadable record is not an opt-out
   }
   return null
 }
 
-export function writeConsent(value, now = new Date()) {
-  if (value !== GRANTED && value !== DENIED) throw new Error(`invalid consent value: ${value}`)
-  const record = { value, ts: now.toISOString() }
+export function isOptedOut() {
+  return readOptOut() !== null
+}
+
+export function writeOptOut(now = new Date()) {
+  const record = { value: DENIED, ts: now.toISOString() }
   try {
     storage()?.setItem(CONSENT_KEY, JSON.stringify(record))
   } catch {
-    // Quota / blocked storage: the choice applies to this page view only.
+    // Quota / blocked storage: the opt-out applies to this page view only.
   }
   return record
 }
 
-export function hasGranted() {
-  return readConsent()?.value === GRANTED
+// Removes the record (opting back in, or a stale non-opt-out record).
+export function clearOptOut() {
+  try {
+    storage()?.removeItem(CONSENT_KEY)
+  } catch {
+    // blocked storage: nothing stored anyway
+  }
 }
 
-// ── banner open state ────────────────────────────────────────────────────
-let state = { open: false, reopened: false }
+// ── Cookie settings panel open state ─────────────────────────────────────
+let state = { open: false }
 const listeners = new Set()
 let opener = null
 
@@ -66,37 +76,32 @@ function setState(next) {
   for (const listener of listeners) listener()
 }
 
-export function subscribeBanner(listener) {
+export function subscribeSettings(listener) {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
-export function getBannerState() {
+export function getSettingsState() {
   return state
 }
 
-// Shown on load when no choice is stored.
-export function showBannerIfUndecided() {
-  if (!readConsent()) setState({ open: true, reopened: false })
-}
-
-// "Cookie settings": reopen the banner. `from` is the control that opened
-// it; focus returns there when the banner closes.
-export function openConsentSettings(from = null) {
+// "Cookie settings": open the panel. `from` is the control that opened it;
+// focus returns there when the panel closes.
+export function openCookieSettings(from = null) {
   opener = from
-  setState({ open: true, reopened: true })
+  setState({ open: true })
 }
 
-export function closeBanner() {
+export function closeCookieSettings() {
   const returnTo = opener
   opener = null
-  setState({ open: false, reopened: false })
+  setState({ open: false })
   return returnTo
 }
 
 // Tests only.
-export function resetBannerForTests() {
+export function resetSettingsForTests() {
   opener = null
-  state = { open: false, reopened: false }
+  state = { open: false }
   listeners.clear()
 }

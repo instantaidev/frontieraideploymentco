@@ -1,98 +1,99 @@
-// Consent record in localStorage and the banner open-state store (task 005).
+// Analytics opt-out record in localStorage and the Cookie settings panel
+// open-state store.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CONSENT_KEY,
-  closeBanner,
-  getBannerState,
-  hasGranted,
-  openConsentSettings,
-  readConsent,
-  resetBannerForTests,
-  showBannerIfUndecided,
-  subscribeBanner,
-  writeConsent,
+  clearOptOut,
+  closeCookieSettings,
+  getSettingsState,
+  isOptedOut,
+  openCookieSettings,
+  readOptOut,
+  resetSettingsForTests,
+  subscribeSettings,
+  writeOptOut,
 } from './consent.js'
 
 beforeEach(() => {
   window.localStorage.clear()
-  resetBannerForTests()
+  resetSettingsForTests()
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   window.localStorage.clear()
 })
 
-describe('consent storage', () => {
+describe('opt-out storage', () => {
   it('uses the key fadc-consent-v1', () => {
     expect(CONSENT_KEY).toBe('fadc-consent-v1')
   })
 
-  it('no stored choice -> null, not granted', () => {
-    expect(readConsent()).toBeNull()
-    expect(hasGranted()).toBe(false)
+  it('nothing stored -> not opted out', () => {
+    expect(readOptOut()).toBeNull()
+    expect(isOptedOut()).toBe(false)
   })
 
-  it.each(['granted', 'denied'])('stores %s with an ISO timestamp, and reads it back', (value) => {
+  it('writeOptOut stores denied with an ISO timestamp, and reads it back', () => {
     const now = new Date('2026-12-23T10:00:00.000Z')
-    writeConsent(value, now)
+    writeOptOut(now)
     expect(JSON.parse(window.localStorage.getItem(CONSENT_KEY))).toEqual({
-      value,
+      value: 'denied',
       ts: '2026-12-23T10:00:00.000Z',
     })
-    expect(readConsent()).toEqual({ value, ts: '2026-12-23T10:00:00.000Z' })
-    expect(hasGranted()).toBe(value === 'granted')
+    expect(readOptOut()).toEqual({ value: 'denied', ts: '2026-12-23T10:00:00.000Z' })
+    expect(isOptedOut()).toBe(true)
   })
 
   it('writes nothing else to storage', () => {
-    writeConsent('denied')
+    writeOptOut()
     expect(window.localStorage.length).toBe(1)
     expect(window.sessionStorage.length).toBe(0)
   })
 
-  it('rejects values other than granted/denied', () => {
-    expect(() => writeConsent('yes')).toThrow()
+  it('clearOptOut removes the record (opting back in)', () => {
+    writeOptOut()
+    clearOptOut()
     expect(window.localStorage.length).toBe(0)
+    expect(isOptedOut()).toBe(false)
   })
 
   it.each([
     ['not JSON', '{oops'],
     ['unknown value', '{"value":"maybe","ts":"x"}'],
-    ['bare string', '"granted"'],
-  ])('an unreadable record (%s) counts as no choice', (_label, raw) => {
+    ['bare string', '"denied"'],
+    ['legacy granted record', '{"value":"granted","ts":"2026-12-23T10:00:00.000Z"}'],
+  ])('a record that is not an opt-out (%s) counts as not opted out', (_label, raw) => {
     window.localStorage.setItem(CONSENT_KEY, raw)
-    expect(readConsent()).toBeNull()
-    expect(hasGranted()).toBe(false)
+    expect(readOptOut()).toBeNull()
+    expect(isOptedOut()).toBe(false)
   })
 
-  it('blocked storage: reads as no choice and writing does not throw', () => {
+  it('blocked storage: reads as not opted out and writing does not throw', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('SecurityError')
     })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
-    expect(readConsent()).toBeNull()
-    expect(() => writeConsent('granted')).not.toThrow()
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    expect(isOptedOut()).toBe(false)
+    expect(() => writeOptOut()).not.toThrow()
+    expect(() => clearOptOut()).not.toThrow()
   })
 })
 
-describe('banner state', () => {
-  it('opens on load only when there is no stored choice', () => {
-    showBannerIfUndecided()
-    expect(getBannerState()).toEqual({ open: true, reopened: false })
-    closeBanner()
-    writeConsent('denied')
-    showBannerIfUndecided()
-    expect(getBannerState().open).toBe(false)
-  })
-
-  it('"Cookie settings" reopens it and closing returns the opener', () => {
+describe('Cookie settings panel state', () => {
+  it('is closed by default; opening and closing notify and return the opener', () => {
+    expect(getSettingsState()).toEqual({ open: false })
     const listener = vi.fn()
-    const unsubscribe = subscribeBanner(listener)
+    const unsubscribe = subscribeSettings(listener)
     const opener = document.createElement('button')
-    openConsentSettings(opener)
-    expect(getBannerState()).toEqual({ open: true, reopened: true })
-    expect(closeBanner()).toBe(opener)
-    expect(getBannerState().open).toBe(false)
+    openCookieSettings(opener)
+    expect(getSettingsState()).toEqual({ open: true })
+    expect(closeCookieSettings()).toBe(opener)
+    expect(getSettingsState().open).toBe(false)
     expect(listener).toHaveBeenCalledTimes(2)
     unsubscribe()
   })

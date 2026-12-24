@@ -1,6 +1,6 @@
-// AC-8 (page content), AC-34 (draft banner unless 'approved'), footer links.
+// AC-8 (page content), privacy status flag (published, no draft banner), footer links.
 import { render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import PrivacyPolicy from './PrivacyPolicy.jsx'
 import LegalHeader from './LegalHeader.jsx'
 import Footer from './Footer.jsx'
@@ -15,40 +15,16 @@ import {
 } from '../data/site.js'
 
 const BANNER = 'Draft for legal review — not yet in effect.'
-const original = privacyPolicy.status
 
-afterEach(() => {
-  privacyPolicy.status = original
-})
-
-describe('AC-34 privacy status flag', () => {
-  it("site.js exports privacyPolicy.status as 'draft' or 'approved'", () => {
-    expect(['draft', 'approved']).toContain(privacyPolicy.status)
+describe('privacy status flag', () => {
+  it("site.js exports privacyPolicy.status as 'approved'", () => {
+    expect(privacyPolicy.status).toBe('approved')
   })
 
-  it("currently 'draft' (go-live blocker 3 is open)", () => {
-    expect(privacyPolicy.status).toBe('draft')
-  })
-
-  it("'draft' shows the exact banner as a note", () => {
-    privacyPolicy.status = 'draft'
-    render(<PrivacyPolicy />)
-    const note = screen.getByRole('note')
-    expect(note).toHaveTextContent(BANNER)
-    expect(note.textContent).toBe(BANNER)
-  })
-
-  it("'approved' hides the banner", () => {
-    privacyPolicy.status = 'approved'
+  it('shows no draft banner', () => {
     render(<PrivacyPolicy />)
     expect(screen.queryByText(BANNER)).toBeNull()
     expect(screen.queryByRole('note')).toBeNull()
-  })
-
-  it('any value other than approved (e.g. typo) still shows the banner (fail safe)', () => {
-    privacyPolicy.status = 'aproved'
-    render(<PrivacyPolicy />)
-    expect(screen.getByText(BANNER)).toBeInTheDocument()
   })
 })
 

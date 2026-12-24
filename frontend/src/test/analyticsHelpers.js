@@ -1,6 +1,6 @@
-// Shared reset for the analytics/consent tests (task 005).
+// Shared reset for the analytics / opt-out tests.
 import { setConfigForTests } from '../lib/analytics.js'
-import { resetBannerForTests } from '../lib/consent.js'
+import { resetSettingsForTests } from '../lib/consent.js'
 
 export const TEST_ID = 'G-TEST12345'
 
@@ -18,7 +18,7 @@ export function resetAnalytics({ measurementId = TEST_ID } = {}) {
   delete window.dataLayer
   delete window.gtag
   delete window[`ga-disable-${TEST_ID}`]
-  resetBannerForTests()
+  resetSettingsForTests()
   setConfigForTests({ measurementId })
 }
 
