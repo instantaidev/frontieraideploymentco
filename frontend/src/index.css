@@ -962,16 +962,6 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 .policy-body { margin: 0 0 12px; }
 .policy-list { padding-left: 1.25em; margin: 0 0 12px; }
 
-.policy-draft {
-  background: var(--color-pastel-yellow);
-  color: var(--color-text-strong);
-  font-weight: 600;
-  padding: 12px 16px;
-  border-left: 3px solid var(--color-black);
-  margin: 0 0 32px;
-  max-width: 68ch;
-}
-
 /* ── closing band ─────────────────────────────────────────────────────── */
 .cta-band { background: var(--color-accent); color: var(--color-black); }
 .cta-band .shell { padding-block: 96px; text-align: center; }
@@ -1344,16 +1334,17 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   .footer-col:nth-child(odd) { padding: 20px 0 24px; }
 }
 
-/* ── analytics consent banner (task 005) ─────────────────────────────────
-   Small fixed panel, not a wall. While it is open, ConsentBanner sets
-   --consent-banner-space on <html> (its height plus the gaps): the page gets
+/* ── Cookie settings panel ────────────────────────────────────────────────
+   Small fixed non-modal dialog, opened from "Cookie settings". While it is
+   open, CookieSettingsPanel sets
+   --cookie-panel-space on <html> (its height plus the gaps): the page gets
    that much bottom padding and scroll-padding, so the end of the page (the
    footer, the contact form's submit button) can always be scrolled clear
    of it and keyboard focus is never scrolled underneath it (WCAG 2.4.11). */
-html { scroll-padding-bottom: var(--consent-banner-space, 0px); }
-body { padding-bottom: var(--consent-banner-space, 0px); }
+html { scroll-padding-bottom: var(--cookie-panel-space, 0px); }
+body { padding-bottom: var(--cookie-panel-space, 0px); }
 
-.consent-banner {
+.cookie-panel {
   position: fixed;
   z-index: 40; /* above the sticky nav (30) */
   left: 0;
@@ -1373,11 +1364,11 @@ body { padding-bottom: var(--consent-banner-space, 0px); }
   border-radius: 16px;
   box-shadow: var(--shadow-lg);
 }
-.consent-banner:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.cookie-panel:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
-.consent-text { flex: 1 1 auto; min-width: 0; }
+.cookie-panel-text { flex: 1 1 auto; min-width: 0; }
 
-.consent-heading {
+.cookie-panel-heading {
   margin: 0 0 2px;
   font-family: var(--font-heading);
   font-weight: var(--font-heading-weight);
@@ -1386,63 +1377,70 @@ body { padding-bottom: var(--consent-banner-space, 0px); }
   color: var(--color-text-strong);
 }
 
-.consent-body {
+.cookie-panel-body {
   margin: 0;
   font-size: 14px;
   line-height: 21px;
   color: var(--color-text-muted);
 }
-.consent-banner .consent-body a {
+.cookie-panel .cookie-panel-body a {
   color: var(--color-text-strong);
   text-decoration: underline;
   text-decoration-color: var(--color-accent);
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
 }
-.consent-banner .consent-body a:hover { color: var(--color-accent); }
-.consent-current { color: var(--color-text-strong); }
+.cookie-panel .cookie-panel-body a:hover { color: var(--color-accent); }
+.cookie-panel-status {
+  margin: 0 0 2px;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
 
-.consent-actions {
+.cookie-panel-actions {
   flex: 0 0 auto;
   display: flex;
   gap: var(--space-3);
 }
 
-/* Accept and Decline look identical: equal prominence. */
-.consent-btn {
+/* The toggle and Close look identical. */
+.cookie-panel-btn {
   min-height: 44px;
   min-width: 120px;
   border-color: var(--color-accent);
   color: #ffffff;
   white-space: nowrap;
 }
-.consent-btn:hover { background: var(--color-accent); color: var(--color-black); }
+.cookie-panel-btn:hover { background: var(--color-accent); color: var(--color-black); }
 
 @media (prefers-reduced-motion: no-preference) {
-  .consent-banner { animation: consent-in 200ms ease-out; }
-  .consent-btn { transition: background-color 120ms ease, color 120ms ease; }
+  .cookie-panel { animation: cookie-panel-in 200ms ease-out; }
+  .cookie-panel-btn { transition: background-color 120ms ease, color 120ms ease; }
 }
-@keyframes consent-in {
+@keyframes cookie-panel-in {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: none; }
 }
 
 @media (forced-colors: active) {
-  .consent-banner { border: 1px solid CanvasText; }
-  .consent-btn { border: 1px solid ButtonText; }
+  .cookie-panel { border: 1px solid CanvasText; }
+  .cookie-panel-btn { border: 1px solid ButtonText; }
 }
 
 @media (max-width: 720px) {
-  .consent-banner {
+  .cookie-panel {
     flex-direction: column;
     align-items: stretch;
     gap: var(--space-3);
     padding: var(--space-4);
     border-radius: 12px;
   }
-  .consent-heading { font-size: 16px; }
-  .consent-body { font-size: 13px; line-height: 19px; }
-  .consent-actions > .consent-btn { flex: 1 1 0; min-width: 0; }
+  .cookie-panel-heading { font-size: 16px; }
+  .cookie-panel-body,
+  .cookie-panel-status { font-size: 13px; line-height: 19px; }
+  .cookie-panel-actions > .cookie-panel-btn { flex: 1 1 0; min-width: 0; }
 }
 
 /* "Cookie settings" in the footer Legal column: a button styled like the

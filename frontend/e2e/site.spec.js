@@ -53,12 +53,22 @@ test.describe('axe (WCAG 2.2 AA rule set)', () => {
     })
   }
 
-  test.describe('with the consent banner open (task 005)', () => {
-    test.use({ consent: null })
-    for (const path of ['/', '/cookies']) {
+  test.describe('with the Cookie settings panel open', () => {
+    for (const path of ['/', '/privacy', '/terms', '/cookies']) {
       test(`${path} has 0 violations`, async ({ page }) => {
         await page.goto(path)
-        await expect(page.getByRole('region', { name: 'Analytics cookies' })).toBeVisible()
+        await page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' }).click()
+        await expect(page.getByRole('dialog', { name: 'Cookie settings' })).toBeFocused()
+        expect(await axe(page)).toEqual([])
+      })
+    }
+  })
+
+  test.describe('with analytics on (fresh visitor)', () => {
+    test.use({ consent: null })
+    for (const path of ['/', '/privacy', '/terms', '/cookies']) {
+      test(`${path} has 0 violations`, async ({ page }) => {
+        await page.goto(path)
         expect(await axe(page)).toEqual([])
       })
     }
@@ -78,10 +88,11 @@ test.describe('AC-8 /privacy', () => {
     expect(html).toContain('<html lang="en">')
   })
 
-  test('renders the policy with the draft banner and loads no third-party hosts', async ({ page, hosts }) => {
+  test('renders the policy without a draft banner; opted out, it loads no third-party hosts', async ({ page, hosts }) => {
     await page.goto('/privacy')
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy policy' })).toBeVisible()
-    await expect(page.getByRole('note')).toHaveText('Draft for legal review — not yet in effect.')
+    await expect(page.getByRole('note')).toHaveCount(0)
+    await expect(page.getByText('Draft for legal review')).toHaveCount(0)
     await page.waitForTimeout(2_000)
     expect(hosts.filter((h) => !h.startsWith('localhost'))).toEqual([])
   })
@@ -145,32 +156,47 @@ test.describe('legal pages /terms and /cookies', () => {
       expect(html).toContain(`<link rel="canonical" href="https://frontierdeploy.co${path}"`)
     })
 
-    test(`footer ${h1} link (same tab) renders ${path} with the draft banner`, async ({ page }) => {
+    test(`footer ${h1} link (same tab) renders ${path} without a draft banner`, async ({ page }) => {
       await page.goto('/')
       await page.getByRole('contentinfo').getByRole('link', { name: h1, exact: true }).click()
       await expect(page).toHaveTitle(title)
       await expect(page.getByRole('heading', { level: 1, name: h1 })).toBeVisible()
-      await expect(page.getByRole('note')).toHaveText('Draft for legal review — not yet in effect.')
+      await expect(page.getByRole('note')).toHaveCount(0)
     })
   }
 
-  test.describe('before and after a consent choice (task 005)', () => {
+  for (const path of ['/privacy', '/terms', '/cookies']) {
+    test(`${path}: no draft banner and no unfinished clauses in the rendered text`, async ({ page }) => {
+      await page.goto(path)
+      const text = await page.getByRole('main').innerText()
+      expect(text).not.toContain('Draft for legal review')
+      expect(text).not.toMatch(/[[\]]/)
+      expect(text).not.toMatch(/counsel/i)
+      expect(text).not.toMatch(/to confirm|to be completed/i)
+      const label = path === '/privacy' ? 'Last updated' : 'Effective date'
+      expect(text).toContain(`${label} 23 December 2026`)
+    })
+  }
+
+  test.describe('web storage (analytics on, then opted out)', () => {
     test.use({ consent: null })
 
-    test('no cookies or web storage before a choice; Decline stores only the consent record', async ({ page, context }) => {
+    test('a fresh visit stores nothing in web storage; opting out stores only the opt-out record', async ({ page }) => {
       for (const path of ['/', '/terms', '/cookies', '/privacy']) {
         await page.goto(path)
         const storage = await page.evaluate(() => [localStorage.length, sessionStorage.length])
         expect(storage).toEqual([0, 0])
       }
-      expect(await context.cookies()).toEqual([])
-      await page.getByRole('region', { name: 'Analytics cookies' }).getByRole('button', { name: 'Decline' }).click()
+      await page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' }).click()
+      await page
+        .getByRole('dialog', { name: 'Cookie settings' })
+        .getByRole('button', { name: 'Opt out of analytics' })
+        .click()
       for (const path of ['/', '/terms', '/cookies', '/privacy']) {
         await page.goto(path)
         const keys = await page.evaluate(() => [Object.keys(localStorage), sessionStorage.length])
         expect(keys).toEqual([['fadc-consent-v1'], 0])
       }
-      expect(await context.cookies()).toEqual([])
     })
   })
 })

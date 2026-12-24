@@ -5,7 +5,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Contact from './Contact.jsx'
-import { writeConsent } from '../lib/consent.js'
+import { writeOptOut } from '../lib/consent.js'
 import { events, resetAnalytics } from '../test/analyticsHelpers.js'
 
 const VALUES = {
@@ -47,9 +47,7 @@ afterEach(() => {
   resetAnalytics({ measurementId: '' })
 })
 
-describe('with consent', () => {
-  beforeEach(() => writeConsent('granted'))
-
+describe('analytics on (default)', () => {
   it('form_start once on first field focus; validation errors name fields only', async () => {
     const { user, fields, button } = setup()
     await user.click(fields.name)
@@ -85,8 +83,9 @@ describe('with consent', () => {
   })
 })
 
-describe('without consent', () => {
+describe('opted out', () => {
   it('sends nothing', async () => {
+    writeOptOut()
     const { user, fields, button } = setup()
     await fill(user, fields)
     await user.click(button)

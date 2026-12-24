@@ -2,19 +2,13 @@ import CookieSettingsButton from './CookieSettingsButton.jsx'
 import EmailText from './EmailText.jsx'
 
 // Shared layout for the legal pages. `meta` is the page's { status, updated }
-// release flag from site.js: anything other than 'approved' shows the draft
-// banner (fail safe). `copy` holds draftBanner / eyebrow / title /
+// entry from site.js (only `updated` is shown). `copy` holds eyebrow / title /
 // updatedLabel; each section has `body` (paragraphs) and optionally `list`
 // and `cookieSettings: true` (renders the "Cookie settings" button after it).
 function LegalPage({ meta, copy, sections }) {
   return (
     <main className="policy">
       <div className="shell policy-shell">
-        {meta.status !== 'approved' && (
-          <p className="policy-draft" role="note">
-            {copy.draftBanner}
-          </p>
-        )}
         <span className="eyebrow">{copy.eyebrow}</span>
         <h1 className="section-title policy-title">{copy.title}</h1>
         <p className="policy-meta">

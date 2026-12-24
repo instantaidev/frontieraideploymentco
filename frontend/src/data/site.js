@@ -306,47 +306,44 @@ export const contactForm = {
   },
 }
 
-// Release gate (AC-34): go-live requires status 'approved' and every
-// [bracketed] placeholder in data/privacyPolicy.js filled in. While 'draft',
-// /privacy shows a draft banner. The policy text itself lives in
-// data/privacyPolicy.js so it stays out of the homepage bundle (NFR performance).
+// Release state of the legal pages. All three are published ('approved');
+// the text lives in data/privacyPolicy.js, data/termsOfService.js and
+// data/cookiePolicy.js so it stays out of the homepage bundle (NFR
+// performance). No draft banner is rendered any more.
 export const privacyPolicy = {
-  status: 'draft', // 'draft' | 'approved'
+  status: 'approved',
   updated: '23 December 2026',
 }
 
-// Same release gate for the other legal pages: while not 'approved', the page
-// shows the draft banner. Text lives in data/termsOfService.js and
-// data/cookiePolicy.js; every [bracketed] item must be filled and counsel must
-// review before status becomes 'approved'.
 export const termsOfService = {
-  status: 'draft', // 'draft' | 'approved'
+  status: 'approved',
   updated: '23 December 2026',
 }
 
 export const cookiePolicy = {
-  status: 'draft', // 'draft' | 'approved'
+  status: 'approved',
   updated: '23 December 2026',
 }
 
 // Google Analytics 4 (task 005). The measurement ID is a public value (it is
 // in every page that loads gtag.js), not a secret. VITE_GA_MEASUREMENT_ID
 // overrides it at build time; set it to an empty string to build without
-// analytics. lib/analytics.js loads nothing until the visitor accepts.
+// analytics. lib/analytics.js loads it on every page view unless the visitor
+// has opted out.
 export const analytics = {
   measurementId: 'G-PQNK9BQCCX',
 }
 
-// Consent banner and the "Cookie settings" control (footer Legal column and
-// /cookies). Both buttons get the same styling (equal prominence).
-export const consentCopy = {
-  heading: 'Analytics cookies',
-  body: 'With your permission we use Google Analytics cookies to count visits and see which pages are used. Nothing is set or sent to Google unless you accept.',
-  policyLink: 'Cookie Policy',
-  accept: 'Accept analytics',
-  decline: 'Decline',
+// The "Cookie settings" button (footer Legal column and /cookies) and the
+// panel it opens. The panel shows one toggle: opt out, or turn back on.
+export const cookieSettingsCopy = {
   settings: 'Cookie settings',
-  // Shown when the banner is reopened from "Cookie settings".
-  currentGranted: 'Analytics is currently on.',
-  currentDenied: 'Analytics is currently off.',
+  heading: 'Cookie settings',
+  statusOn: 'Google Analytics is on.',
+  statusOff: 'Google Analytics is off.',
+  body: 'We use Google Analytics cookies to count visits and see which pages are used. No advertising cookies.',
+  policyLink: 'Cookie Policy',
+  optOut: 'Opt out of analytics',
+  optIn: 'Turn analytics back on',
+  close: 'Close',
 }

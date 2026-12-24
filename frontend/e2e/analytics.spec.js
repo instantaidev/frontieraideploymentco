@@ -1,159 +1,57 @@
-// Task 005: GA4 behind the consent banner. Every Google host is stubbed in
-// fixtures.js (`googleRequests`), so nothing here reaches Google.
+// GA4 on every page load with an opt-out ("Cookie settings"). Every Google
+// host is stubbed in fixtures.js (`googleRequests`), so nothing here reaches
+// Google.
 import { CONSENT_KEY, GA_ID, expect, fillForm, test } from './support/fixtures.js'
 
 const PAGES = ['/', '/privacy', '/terms', '/cookies']
-const banner = (page) => page.getByRole('region', { name: 'Analytics cookies' })
+const panel = (page) => page.getByRole('dialog', { name: 'Cookie settings' })
 const gtagSrc = `https://www.googletagmanager.com/gtag/js?id=${GA_ID}`
 
 // dataLayer entries are Arguments objects.
 const dataLayer = (page) =>
   page.evaluate(() => (window.dataLayer || []).map((args) => Array.from(args)))
 const gaEvents = async (page) => (await dataLayer(page)).filter(([kind]) => kind === 'event')
+const stored = (page) => page.evaluate((k) => localStorage.getItem(k), CONSENT_KEY)
 
 async function waitForGtag(page, googleRequests) {
   await expect.poll(() => googleRequests.includes(gtagSrc)).toBe(true)
   await expect.poll(() => page.evaluate(() => window.__gtagStubLoaded === true)).toBe(true)
 }
 
-test.describe('first visit (no stored choice)', () => {
+test.describe('first visit (analytics on by default)', () => {
   test.use({ consent: null })
 
   for (const path of PAGES) {
-    test(`${path}: banner shown, no request to Google before Accept`, async ({ page, googleRequests, hosts }) => {
+    test(`${path}: gtag.js (stubbed) is requested on load with the privacy config; no banner`, async ({
+      page,
+      googleRequests,
+    }) => {
       await page.goto(path)
-      await expect(banner(page)).toBeVisible()
-      await expect(banner(page).getByRole('link', { name: 'Cookie Policy' })).toHaveAttribute('href', '/cookies')
-      // interact with the page: scroll, click around, focus the form
-      await page.mouse.wheel(0, 4000)
-      if (path === '/') {
-        await page.getByRole('link', { name: 'See DeploymentOS' }).click()
-        await page.locator('#c-name').focus()
-      }
-      await page.waitForTimeout(1_000)
-      expect(googleRequests).toEqual([])
-      expect(hosts.filter((h) => !h.startsWith('localhost'))).toEqual([])
-      expect(await page.evaluate(() => window.dataLayer)).toBeUndefined()
-      expect(await page.locator('script[src*="googletagmanager"]').count()).toBe(0)
+      await waitForGtag(page, googleRequests)
+      expect(await page.locator('script#ga-gtag').getAttribute('src')).toBe(gtagSrc)
+      // no consent banner, no panel, nothing stored
+      await expect(page.getByRole('region', { name: 'Analytics cookies' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Accept analytics' })).toHaveCount(0)
+      await expect(panel(page)).toHaveCount(0)
+      expect(await stored(page)).toBeNull()
+
+      const calls = await dataLayer(page)
+      expect(calls[0]).toEqual([
+        'consent',
+        'default',
+        { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' },
+      ])
+      const config = calls.find(([kind]) => kind === 'config')
+      expect(config[1]).toBe(GA_ID)
+      expect(config[2]).toMatchObject({
+        anonymize_ip: true,
+        allow_google_signals: false,
+        allow_ad_personalization_signals: false,
+      })
     })
   }
 
-  test('Accept loads gtag.js (stubbed) with the privacy config; next page loads it without the banner', async ({
-    page,
-    googleRequests,
-  }) => {
-    await page.goto('/')
-    expect(googleRequests).toEqual([])
-    await banner(page).getByRole('button', { name: 'Accept analytics' }).click()
-    await expect(banner(page)).toHaveCount(0)
-    await waitForGtag(page, googleRequests)
-
-    const stored = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), CONSENT_KEY)
-    expect(stored.value).toBe('granted')
-    expect(Date.parse(stored.ts)).not.toBeNaN()
-
-    const calls = await dataLayer(page)
-    expect(calls[0]).toEqual([
-      'consent',
-      'default',
-      { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' },
-    ])
-    const config = calls.find(([kind]) => kind === 'config')
-    expect(config[1]).toBe(GA_ID)
-    expect(config[2]).toMatchObject({
-      anonymize_ip: true,
-      allow_google_signals: false,
-      allow_ad_personalization_signals: false,
-      page_location: `${new URL(page.url()).origin}/`,
-    })
-
-    await page.goto('/cookies')
-    await expect(page.getByRole('heading', { level: 1, name: 'Cookie Policy' })).toBeVisible()
-    await expect(banner(page)).toHaveCount(0)
-    await expect.poll(() => page.evaluate(() => window.__gtagStubLoaded === true)).toBe(true)
-  })
-
-  test('Decline: nothing loads, choice remembered across pages', async ({ page, googleRequests, context }) => {
-    await page.goto('/')
-    await banner(page).getByRole('button', { name: 'Decline' }).click()
-    await expect(banner(page)).toHaveCount(0)
-    for (const path of PAGES) {
-      await page.goto(path)
-      await expect(page.locator('#root')).not.toBeEmpty()
-      await expect(banner(page)).toHaveCount(0)
-    }
-    await page.waitForTimeout(500)
-    expect(googleRequests).toEqual([])
-    expect(await context.cookies()).toEqual([])
-  })
-
-  test('keyboard: banner is the first Tab stop, focus moves on (not trapped), Enter chooses', async ({ page }) => {
-    await page.goto('/')
-    await page.keyboard.press('Tab')
-    await expect(banner(page).getByRole('link', { name: 'Cookie Policy' })).toBeFocused()
-    await page.keyboard.press('Tab')
-    await expect(banner(page).getByRole('button', { name: 'Accept analytics' })).toBeFocused()
-    await page.keyboard.press('Tab')
-    await expect(banner(page).getByRole('button', { name: 'Decline' })).toBeFocused()
-    await page.keyboard.press('Tab')
-    await expect(page.locator('.site-nav .nav-brand')).toBeFocused()
-    await page.keyboard.press('Shift+Tab')
-    await expect(banner(page).getByRole('button', { name: 'Decline' })).toBeFocused()
-    await page.keyboard.press('Escape') // no choice yet: stays open
-    await expect(banner(page)).toBeVisible()
-    await page.keyboard.press('Enter')
-    await expect(banner(page)).toHaveCount(0)
-    expect(await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).value, CONSENT_KEY)).toBe('denied')
-  })
-
-  test('mobile 375px: the banner never covers the contact form submit button', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 })
-    // html has scroll-behavior: smooth; reduced motion makes focus scrolling
-    // instant so the positions can be measured straight away.
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto('/#contact')
-    const submit = page.locator('.contact-submit button')
-    const panel = banner(page)
-    await expect(panel).toBeVisible()
-    const panelBox = await panel.boundingBox()
-    expect(panelBox.height).toBeLessThan(667 * 0.5)
-
-    // keyboard focus is scrolled clear of the banner (scroll-padding-bottom)
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await page.locator('#c-workflow').focus()
-    await page.keyboard.press('Tab')
-    await expect(submit).toBeFocused()
-    let box = await submit.boundingBox()
-    expect(box.y + box.height).toBeLessThanOrEqual(panelBox.y)
-
-    // and at the very bottom of the page the last content clears it
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
-    const footerCopy = await page.locator('.footer-copy').boundingBox()
-    expect(footerCopy.y + footerCopy.height).toBeLessThanOrEqual(panelBox.y)
-
-    // the submit button is clickable with the banner open
-    await submit.scrollIntoViewIfNeeded()
-    box = await submit.boundingBox()
-    const hit = await page.evaluate(
-      ([x, y]) => document.elementFromPoint(x, y)?.closest('.contact-submit') !== null,
-      [box.x + box.width / 2, box.y + box.height / 2],
-    )
-    expect(hit).toBe(true)
-  })
-
-  test('reduced motion: the banner does not animate', async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto('/')
-    expect(await banner(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
-    expect(await banner(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('consent-in')
-  })
-})
-
-test.describe('changing the choice', () => {
-  test.use({ consent: 'granted' })
-
-  test('Cookie settings (footer) -> Decline: stops tracking and deletes the _ga cookies', async ({
+  test('Cookie settings -> Opt out: stops tracking, deletes the _ga cookies, persists across pages', async ({
     page,
     context,
     googleRequests,
@@ -170,40 +68,121 @@ test.describe('changing the choice', () => {
     const settings = page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' })
     await settings.focus()
     await page.keyboard.press('Enter')
-    await expect(banner(page)).toBeFocused()
-    await expect(banner(page)).toContainText('Analytics is currently on.')
-    await banner(page).getByRole('button', { name: 'Decline' }).click()
-    await expect(banner(page)).toHaveCount(0)
-    await expect(settings).toBeFocused()
+    await expect(panel(page)).toBeFocused()
+    await expect(panel(page)).toContainText('Google Analytics is on.')
+    await panel(page).getByRole('button', { name: 'Opt out of analytics' }).click()
+    await expect(panel(page)).toContainText('Google Analytics is off.')
+    await expect(panel(page).getByRole('button', { name: 'Turn analytics back on' })).toBeFocused()
 
+    expect(JSON.parse(await stored(page)).value).toBe('denied')
     expect((await context.cookies()).map((c) => c.name)).toEqual(['unrelated'])
     expect(await page.evaluate((id) => window[`ga-disable-${id}`], GA_ID)).toBe(true)
+
+    await page.keyboard.press('Escape')
+    await expect(panel(page)).toHaveCount(0)
+    await expect(settings).toBeFocused()
+
     const before = (await gaEvents(page)).length
     await page.getByRole('banner').getByRole('link', { name: 'Book a deployment call' }).click()
     expect(await gaEvents(page)).toHaveLength(before)
 
-    // next page view: nothing loads
+    // later page views: nothing loads, no _ga cookie comes back
     const count = googleRequests.length
-    await page.goto('/privacy')
-    await expect(banner(page)).toHaveCount(0)
+    for (const path of PAGES) {
+      await page.goto(path)
+      await expect(page.locator('#root')).not.toBeEmpty()
+      expect(await page.locator('script[src*="googletagmanager"]').count()).toBe(0)
+      expect(JSON.parse(await stored(page)).value).toBe('denied')
+    }
     await page.waitForTimeout(500)
     expect(googleRequests).toHaveLength(count)
-  })
-
-  test('Cookie settings on /cookies reopens the banner; Escape keeps the choice', async ({ page }) => {
-    await page.goto('/cookies')
-    const button = page.getByRole('main').getByRole('button', { name: 'Cookie settings' })
-    await button.click()
-    await expect(banner(page)).toBeFocused()
-    await page.keyboard.press('Escape')
-    await expect(banner(page)).toHaveCount(0)
-    await expect(button).toBeFocused()
-    expect(await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).value, CONSENT_KEY)).toBe('granted')
+    expect((await context.cookies()).map((c) => c.name)).toEqual(['unrelated'])
   })
 })
 
-test.describe('events with consent (no personal data)', () => {
-  test.use({ consent: 'granted' })
+test.describe('opted out earlier', () => {
+  // default fixture: the opt-out record is seeded before page scripts run
+
+  test('no request to Google on any page, and the only storage is the opt-out record', async ({
+    page,
+    context,
+    googleRequests,
+    hosts,
+  }) => {
+    for (const path of PAGES) {
+      await page.goto(path)
+      await expect(page.locator('#root')).not.toBeEmpty()
+      const keys = await page.evaluate(() => [Object.keys(localStorage), sessionStorage.length])
+      expect(keys).toEqual([[CONSENT_KEY], 0])
+    }
+    await page.waitForTimeout(500)
+    expect(googleRequests).toEqual([])
+    expect(hosts.filter((h) => !h.startsWith('localhost'))).toEqual([])
+    expect(await page.evaluate(() => window.dataLayer)).toBeUndefined()
+    expect(await context.cookies()).toEqual([])
+  })
+
+  test('Cookie settings on /cookies -> Turn analytics back on loads gtag.js (stubbed)', async ({
+    page,
+    googleRequests,
+  }) => {
+    await page.goto('/cookies')
+    const button = page.getByRole('main').getByRole('button', { name: 'Cookie settings' })
+    await button.click()
+    await expect(panel(page)).toBeFocused()
+    await expect(panel(page)).toContainText('Google Analytics is off.')
+    expect(googleRequests).toEqual([])
+
+    await panel(page).getByRole('button', { name: 'Turn analytics back on' }).click()
+    await waitForGtag(page, googleRequests)
+    await expect(panel(page)).toContainText('Google Analytics is on.')
+    expect(await stored(page)).toBeNull()
+    const config = (await dataLayer(page)).find(([kind]) => kind === 'config')
+    expect(config[1]).toBe(GA_ID)
+
+    await panel(page).getByRole('button', { name: 'Close' }).click()
+    await expect(panel(page)).toHaveCount(0)
+    await expect(button).toBeFocused()
+  })
+
+  test('mobile 375px: the open panel never covers the contact form submit button', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 })
+    // html has scroll-behavior: smooth; reduced motion makes focus scrolling
+    // instant so the positions can be measured straight away.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/#contact')
+    await page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' }).click()
+    const submit = page.locator('.contact-submit button')
+    await expect(panel(page)).toBeVisible()
+    const panelBox = await panel(page).boundingBox()
+    expect(panelBox.height).toBeLessThan(667 * 0.5)
+
+    // keyboard focus is scrolled clear of the panel (scroll-padding-bottom)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.locator('#c-workflow').focus()
+    await page.keyboard.press('Tab')
+    await expect(submit).toBeFocused()
+    const box = await submit.boundingBox()
+    expect(box.y + box.height).toBeLessThanOrEqual(panelBox.y)
+
+    // and at the very bottom of the page the last content clears it
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    const footerCopy = await page.locator('.footer-copy').boundingBox()
+    expect(footerCopy.y + footerCopy.height).toBeLessThanOrEqual(panelBox.y)
+  })
+
+  test('reduced motion: the panel does not animate', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/')
+    await page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' }).click()
+    expect(await panel(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    expect(await panel(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('cookie-panel-in')
+  })
+})
+
+test.describe('events (no personal data)', () => {
+  test.use({ consent: null })
 
   for (const path of PAGES) {
     test(`${path}: page_view config with a query-free page_location`, async ({ page, googleRequests }) => {

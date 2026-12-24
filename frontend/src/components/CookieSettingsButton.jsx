@@ -1,19 +1,20 @@
-import { consentCopy } from '../data/site.js'
-import { openConsentSettings } from '../lib/consent.js'
+import { cookieSettingsCopy } from '../data/site.js'
+import { openCookieSettings } from '../lib/consent.js'
 import { isAnalyticsAvailable } from '../lib/analytics.js'
 
-// Reopens the consent banner (footer Legal column, /cookies). A button, not
-// a link: it changes state on this page rather than navigating. Not rendered
-// when the build has no analytics (nothing to consent to).
+// Opens the Cookie settings panel (footer Legal column, /cookies). A button,
+// not a link: it changes state on this page rather than navigating. Not
+// rendered when the build has no analytics (nothing to opt out of).
 function CookieSettingsButton({ className }) {
   if (!isAnalyticsAvailable()) return null
   return (
     <button
       type="button"
       className={className}
-      onClick={(event) => openConsentSettings(event.currentTarget)}
+      aria-haspopup="dialog"
+      onClick={(event) => openCookieSettings(event.currentTarget)}
     >
-      {consentCopy.settings}
+      {cookieSettingsCopy.settings}
     </button>
   )
 }

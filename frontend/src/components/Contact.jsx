@@ -144,7 +144,7 @@ function Contact() {
   }
 
   // form_start once per page, on the first focus in one of the four fields. If the
-  // visitor has not consented yet nothing is sent and a later focus retries.
+  // visitor has opted out of analytics nothing is sent and a later focus retries.
   const onFocus = (event) => {
     if (!(event.target.name in fieldRefs)) return // a field, not the button or link
     if (!startedRef.current && track('form_start', { form_id: FORM_ID })) {
