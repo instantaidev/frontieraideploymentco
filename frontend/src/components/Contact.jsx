@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { company, contactForm } from '../data/site.js'
+import { company, contactForm, linkedinConversions } from '../data/site.js'
 import {
   CLIENT_TIMEOUT_MS,
   ENDPOINT,
@@ -12,6 +12,7 @@ import {
   validateField,
 } from '../lib/enquiry.js'
 import { track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
 import EmailText from './EmailText.jsx'
 
 const EMPTY = { name: '', email: '', company: '', workflow: '', website: '' }
@@ -191,6 +192,7 @@ function Contact() {
       setErrors({})
       setSuccess(true)
       track('form_submit_success', { form_id: FORM_ID })
+      trackLinkedInConversion(linkedinConversions.formSubmitSuccess)
     } else if (outcome.kind === 'fields') {
       setErrors(outcome.fieldErrors)
       focusFirst(outcome.fieldErrors, attempt)
@@ -252,7 +254,10 @@ function Contact() {
                 <p className="contact-detail-label">Email</p>
                 <a
                   href={`mailto:${company.email}`}
-                  onClick={() => track('contact_click', { method: 'email', location: 'contact' })}
+                  onClick={() => {
+                    track('contact_click', { method: 'email', location: 'contact' })
+                    trackLinkedInConversion(linkedinConversions.emailClick)
+                  }}
                 >
                   {company.email}
                 </a>

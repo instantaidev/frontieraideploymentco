@@ -65,6 +65,14 @@ export const GA_ID = 'G-PQNK9BQCCX'
 const GOOGLE_HOST_RE = /(^|\.)(googletagmanager\.com|google-analytics\.com|analytics\.google\.com)$/
 export const isGoogleAnalyticsUrl = (url) => GOOGLE_HOST_RE.test(new URL(url).hostname)
 
+// LinkedIn Insight Tag (task 006): same opt-out as GA. Every request to a
+// LinkedIn host (snap.licdn.com, px.ads.linkedin.com, *.linkedin.com) is
+// answered locally and recorded in `linkedinRequests`; tests never talk to
+// LinkedIn. The insight.min.js stub only flags that it ran.
+export const LINKEDIN_PARTNER_ID = '10659660'
+export const INSIGHT_SRC = 'https://snap.licdn.com/li.lms-analytics/insight.min.js'
+const LINKEDIN_HOST_RE = /(^|\.)(licdn\.com|linkedin\.com)$/
+
 export const test = base.extend({
   consent: ['denied', { option: true }],
   seedConsent: [
@@ -100,6 +108,28 @@ export const test = base.extend({
               status: 200,
               contentType: 'application/javascript',
               body: '/* gtag.js stub (e2e) */ window.__gtagStubLoaded = true\n',
+            })
+          }
+          return route.fulfill({ status: 204, body: '' })
+        },
+      )
+      await use(seen)
+    },
+    { auto: true },
+  ],
+  linkedinRequests: [
+    async ({ context }, use) => {
+      const seen = []
+      await context.route(
+        (url) => LINKEDIN_HOST_RE.test(url.hostname),
+        (route) => {
+          const url = route.request().url()
+          seen.push(url)
+          if (url.startsWith(INSIGHT_SRC)) {
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/javascript',
+              body: '/* insight.min.js stub (e2e) */ window.__insightStubLoaded = true\n',
             })
           }
           return route.fulfill({ status: 204, body: '' })

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { company, industries, osLayers, services } from '../data/site.js'
+import { company, industries, linkedinConversions, osLayers, services } from '../data/site.js'
 import { itemId, track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
 
 const menus = [
   {
@@ -131,7 +132,10 @@ function Nav() {
       <a
         className="btn btn-primary"
         href="#contact"
-        onClick={() => track('cta_click', { cta_id: 'book_call', location: 'nav' })}
+        onClick={() => {
+          track('cta_click', { cta_id: 'book_call', location: 'nav' })
+          trackLinkedInConversion(linkedinConversions.bookCallClick)
+        }}
       >
         {company.ctaLabel}
       </a>

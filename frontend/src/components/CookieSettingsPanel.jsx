@@ -8,7 +8,7 @@ import {
   subscribeSettings,
   writeOptOut,
 } from '../lib/consent.js'
-import { isAnalyticsAvailable, startAnalytics, stopAnalytics } from '../lib/analytics.js'
+import { isTrackingAvailable, startTracking, stopTracking } from '../lib/tracking.js'
 
 // Small non-modal dialog fixed to the bottom of the viewport, opened only by
 // a "Cookie settings" button (footer Legal column, /cookies). Focus moves
@@ -20,7 +20,7 @@ function CookieSettingsPanel() {
   const { open } = useSyncExternalStore(subscribeSettings, getSettingsState, getSettingsState)
   const [, rerender] = useReducer((n) => n + 1, 0)
   const ref = useRef(null)
-  const visible = open && isAnalyticsAvailable()
+  const visible = open && isTrackingAvailable()
 
   useEffect(() => {
     if (visible) ref.current?.focus()
@@ -58,10 +58,10 @@ function CookieSettingsPanel() {
   const toggle = () => {
     if (optedOut) {
       clearOptOut()
-      startAnalytics()
+      startTracking()
     } else {
       writeOptOut()
-      stopAnalytics()
+      stopTracking()
     }
     rerender()
   }

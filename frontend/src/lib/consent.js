@@ -1,10 +1,11 @@
-// Analytics opt-out record. Google Analytics runs on every page load unless
-// the visitor has opted out with "Cookie settings". Only an opt-out is
+// Tracking opt-out record. Google Analytics and the LinkedIn Insight Tag run
+// on every page load unless the visitor has opted out with "Cookie settings"
+// (one opt-out covers both, lib/tracking.js). Only an opt-out is
 // stored: one localStorage entry (strictly necessary, see the Cookie Policy):
 //
 //   fadc-consent-v1 = {"value":"denied","ts":"<ISO 8601>"}
 //
-// Turning analytics back on removes the entry. Records from the earlier
+// Turning tracking back on removes the entry. Records from the earlier
 // consent-banner version ({"value":"granted",...}) count as "not opted out".
 //
 // Also a tiny external store for the Cookie settings panel: whether it is

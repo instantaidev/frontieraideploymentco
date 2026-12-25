@@ -1,5 +1,6 @@
-import { company } from '../data/site.js'
+import { company, linkedinConversions } from '../data/site.js'
 import { track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
 
 function CtaBand() {
   return (
@@ -13,14 +14,20 @@ function CtaBand() {
           <a
             className="btn btn-secondary"
             href={`mailto:${company.email}`}
-            onClick={() => track('contact_click', { method: 'email', location: 'cta_band' })}
+            onClick={() => {
+              track('contact_click', { method: 'email', location: 'cta_band' })
+              trackLinkedInConversion(linkedinConversions.emailClick)
+            }}
           >
             {company.email}
           </a>
           <a
             className="btn btn-primary"
             href="#contact"
-            onClick={() => track('cta_click', { cta_id: 'book_call', location: 'cta_band' })}
+            onClick={() => {
+              track('cta_click', { cta_id: 'book_call', location: 'cta_band' })
+              trackLinkedInConversion(linkedinConversions.bookCallClick)
+            }}
           >
             {company.ctaLabel}
           </a>
