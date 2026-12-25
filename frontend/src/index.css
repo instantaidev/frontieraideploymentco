@@ -1344,6 +1344,11 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
 html { scroll-padding-bottom: var(--cookie-panel-space, 0px); }
 body { padding-bottom: var(--cookie-panel-space, 0px); }
 
+/* LinkedIn Insight Tag fallback pixel inside <noscript> in the HTML entries
+   (only loaded when JavaScript is off). Hidden here because the CSP forbids
+   inline style attributes. */
+.li-pixel { display: none; }
+
 .cookie-panel {
   position: fixed;
   z-index: 40; /* above the sticky nav (30) */

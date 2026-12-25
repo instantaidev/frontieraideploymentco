@@ -1,12 +1,12 @@
 import { cookieSettingsCopy } from '../data/site.js'
 import { openCookieSettings } from '../lib/consent.js'
-import { isAnalyticsAvailable } from '../lib/analytics.js'
+import { isTrackingAvailable } from '../lib/tracking.js'
 
 // Opens the Cookie settings panel (footer Legal column, /cookies). A button,
 // not a link: it changes state on this page rather than navigating. Not
-// rendered when the build has no analytics (nothing to opt out of).
+// rendered when the build has no tracking (nothing to opt out of).
 function CookieSettingsButton({ className }) {
-  if (!isAnalyticsAvailable()) return null
+  if (!isTrackingAvailable()) return null
   return (
     <button
       type="button"

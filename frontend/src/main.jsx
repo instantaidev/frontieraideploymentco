@@ -2,11 +2,12 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import CookieSettingsPanel from './components/CookieSettingsPanel.jsx'
-import { initAnalytics } from './lib/analytics.js'
+import { initTracking } from './lib/tracking.js'
 import './index.css'
 
-// Loads GA on every page view unless the visitor has opted out.
-initAnalytics()
+// Loads GA and the LinkedIn Insight Tag on every page view unless the
+// visitor has opted out.
+initTracking()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

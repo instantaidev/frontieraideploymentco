@@ -1,5 +1,6 @@
-import { company, stats } from '../data/site.js'
+import { company, linkedinConversions, stats } from '../data/site.js'
 import { track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
 
 function Hero() {
   return (
@@ -19,7 +20,10 @@ function Hero() {
           <a
             className="btn btn-primary"
             href="#contact"
-            onClick={() => track('cta_click', { cta_id: 'book_call', location: 'hero' })}
+            onClick={() => {
+              track('cta_click', { cta_id: 'book_call', location: 'hero' })
+              trackLinkedInConversion(linkedinConversions.bookCallClick)
+            }}
           >
             {company.ctaLabel}
           </a>

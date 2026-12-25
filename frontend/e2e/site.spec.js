@@ -174,7 +174,8 @@ test.describe('legal pages /terms and /cookies', () => {
       expect(text).not.toMatch(/counsel/i)
       expect(text).not.toMatch(/to confirm|to be completed/i)
       const label = path === '/privacy' ? 'Last updated' : 'Effective date'
-      expect(text).toContain(`${label} 23 December 2026`)
+      const date = path === '/terms' ? '23 December 2026' : '25 December 2026'
+      expect(text).toContain(`${label} ${date}`)
     })
   }
 
@@ -190,7 +191,7 @@ test.describe('legal pages /terms and /cookies', () => {
       await page.getByRole('contentinfo').getByRole('button', { name: 'Cookie settings' }).click()
       await page
         .getByRole('dialog', { name: 'Cookie settings' })
-        .getByRole('button', { name: 'Opt out of analytics' })
+        .getByRole('button', { name: 'Opt out of tracking' })
         .click()
       for (const path of ['/', '/terms', '/cookies', '/privacy']) {
         await page.goto(path)

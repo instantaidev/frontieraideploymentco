@@ -69,10 +69,10 @@ test.describe('first visit (analytics on by default)', () => {
     await settings.focus()
     await page.keyboard.press('Enter')
     await expect(panel(page)).toBeFocused()
-    await expect(panel(page)).toContainText('Google Analytics is on.')
-    await panel(page).getByRole('button', { name: 'Opt out of analytics' }).click()
-    await expect(panel(page)).toContainText('Google Analytics is off.')
-    await expect(panel(page).getByRole('button', { name: 'Turn analytics back on' })).toBeFocused()
+    await expect(panel(page)).toContainText('Analytics and LinkedIn tracking are on.')
+    await panel(page).getByRole('button', { name: 'Opt out of tracking' }).click()
+    await expect(panel(page)).toContainText('Analytics and LinkedIn tracking are off.')
+    await expect(panel(page).getByRole('button', { name: 'Turn tracking back on' })).toBeFocused()
 
     expect(JSON.parse(await stored(page)).value).toBe('denied')
     expect((await context.cookies()).map((c) => c.name)).toEqual(['unrelated'])
@@ -122,7 +122,7 @@ test.describe('opted out earlier', () => {
     expect(await context.cookies()).toEqual([])
   })
 
-  test('Cookie settings on /cookies -> Turn analytics back on loads gtag.js (stubbed)', async ({
+  test('Cookie settings on /cookies -> Turn tracking back on loads gtag.js (stubbed)', async ({
     page,
     googleRequests,
   }) => {
@@ -130,12 +130,12 @@ test.describe('opted out earlier', () => {
     const button = page.getByRole('main').getByRole('button', { name: 'Cookie settings' })
     await button.click()
     await expect(panel(page)).toBeFocused()
-    await expect(panel(page)).toContainText('Google Analytics is off.')
+    await expect(panel(page)).toContainText('Analytics and LinkedIn tracking are off.')
     expect(googleRequests).toEqual([])
 
-    await panel(page).getByRole('button', { name: 'Turn analytics back on' }).click()
+    await panel(page).getByRole('button', { name: 'Turn tracking back on' }).click()
     await waitForGtag(page, googleRequests)
-    await expect(panel(page)).toContainText('Google Analytics is on.')
+    await expect(panel(page)).toContainText('Analytics and LinkedIn tracking are on.')
     expect(await stored(page)).toBeNull()
     const config = (await dataLayer(page)).find(([kind]) => kind === 'config')
     expect(config[1]).toBe(GA_ID)

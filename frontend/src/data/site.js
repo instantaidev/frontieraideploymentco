@@ -312,7 +312,7 @@ export const contactForm = {
 // performance). No draft banner is rendered any more.
 export const privacyPolicy = {
   status: 'approved',
-  updated: '23 December 2026',
+  updated: '25 December 2026',
 }
 
 export const termsOfService = {
@@ -322,7 +322,7 @@ export const termsOfService = {
 
 export const cookiePolicy = {
   status: 'approved',
-  updated: '23 December 2026',
+  updated: '25 December 2026',
 }
 
 // Google Analytics 4 (task 005). The measurement ID is a public value (it is
@@ -334,16 +334,38 @@ export const analytics = {
   measurementId: 'G-PQNK9BQCCX',
 }
 
+// LinkedIn Insight Tag (task 006). The partner ID is public (it is in every
+// page that loads insight.min.js), not a secret. VITE_LINKEDIN_PARTNER_ID
+// overrides it at build time; an empty value builds without the tag. Like GA,
+// it is off in `vite dev` unless VITE_GA_DEBUG=1 (or VITE_LINKEDIN_DEBUG=1).
+// lib/linkedin.js loads it on every page view unless the visitor has opted
+// out with "Cookie settings" (one opt-out covers GA and LinkedIn).
+export const linkedin = {
+  partnerId: '10659660',
+}
+
+// LinkedIn conversion IDs from Campaign Manager, sent with
+// trackLinkedInConversion() where GA sends the matching event:
+//   formSubmitSuccess -> form_submit_success (contact form sent)
+//   bookCallClick     -> cta_click { cta_id: 'book_call' }
+//   emailClick        -> contact_click { method: 'email' }
+// null = not configured, nothing is sent. Only the ID is ever sent.
+export const linkedinConversions = {
+  formSubmitSuccess: null,
+  bookCallClick: null,
+  emailClick: null,
+}
+
 // The "Cookie settings" button (footer Legal column and /cookies) and the
 // panel it opens. The panel shows one toggle: opt out, or turn back on.
 export const cookieSettingsCopy = {
   settings: 'Cookie settings',
   heading: 'Cookie settings',
-  statusOn: 'Google Analytics is on.',
-  statusOff: 'Google Analytics is off.',
-  body: 'We use Google Analytics cookies to count visits and see which pages are used. No advertising cookies.',
+  statusOn: 'Analytics and LinkedIn tracking are on.',
+  statusOff: 'Analytics and LinkedIn tracking are off.',
+  body: 'We use Google Analytics to count visits and see which pages are used, and the LinkedIn Insight Tag to measure our LinkedIn advertising.',
   policyLink: 'Cookie Policy',
-  optOut: 'Opt out of analytics',
-  optIn: 'Turn analytics back on',
+  optOut: 'Opt out of tracking',
+  optIn: 'Turn tracking back on',
   close: 'Close',
 }

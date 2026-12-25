@@ -3,10 +3,13 @@ import {
   footerCompanyLinks,
   industries,
   legalLinks,
+  linkedinConversions,
   osLayers,
   services,
 } from '../data/site.js'
-import { isAnalyticsAvailable, itemId, track } from '../lib/analytics.js'
+import { itemId, track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
+import { isTrackingAvailable } from '../lib/tracking.js'
 import CookieSettingsButton from './CookieSettingsButton.jsx'
 
 // Link columns, built from the existing section data (no duplicated copy).
@@ -81,7 +84,10 @@ function Footer({ linkBase = '' }) {
             <a
               className="btn btn-primary footer-cta"
               href={resolve('#contact')}
-              onClick={() => track('cta_click', { cta_id: 'book_call', location: 'footer' })}
+              onClick={() => {
+                track('cta_click', { cta_id: 'book_call', location: 'footer' })
+                trackLinkedInConversion(linkedinConversions.bookCallClick)
+              }}
             >
               {company.ctaLabel}
             </a>
@@ -91,7 +97,10 @@ function Footer({ linkBase = '' }) {
                 <dd>
                   <a
                     href={`mailto:${company.email}`}
-                    onClick={() => track('contact_click', { method: 'email', location: 'footer' })}
+                    onClick={() => {
+                      track('contact_click', { method: 'email', location: 'footer' })
+                      trackLinkedInConversion(linkedinConversions.emailClick)
+                    }}
                   >
                     {company.email}
                   </a>
@@ -138,7 +147,7 @@ function Footer({ linkBase = '' }) {
                       </a>
                     </li>
                   ))}
-                  {col.cookieSettings && isAnalyticsAvailable() && (
+                  {col.cookieSettings && isTrackingAvailable() && (
                     <li>
                       <CookieSettingsButton className="footer-link footer-link-button" />
                     </li>

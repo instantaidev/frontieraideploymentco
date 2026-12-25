@@ -1,5 +1,6 @@
-import { company, legalHeaderCopy } from '../data/site.js'
+import { company, legalHeaderCopy, linkedinConversions } from '../data/site.js'
 import { track } from '../lib/analytics.js'
+import { trackLinkedInConversion } from '../lib/linkedin.js'
 
 // Slim header for the legal pages (/terms, /cookies, /privacy): the homepage
 // Nav's dropdowns link to anchors that do not exist on these pages.
@@ -31,7 +32,10 @@ function LegalHeader() {
       <a
         className="btn btn-primary"
         href="/#contact"
-        onClick={() => track('cta_click', { cta_id: 'book_call', location: 'nav' })}
+        onClick={() => {
+          track('cta_click', { cta_id: 'book_call', location: 'nav' })
+          trackLinkedInConversion(linkedinConversions.bookCallClick)
+        }}
       >
         {company.ctaLabel}
       </a>

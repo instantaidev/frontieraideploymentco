@@ -13,6 +13,7 @@
 
 import { analytics as analyticsData } from '../data/site.js'
 import { clearOptOut, isOptedOut } from './consent.js'
+import { deleteCookies } from './cookies.js'
 
 const GTAG_SRC = 'https://www.googletagmanager.com/gtag/js?id='
 const SCRIPT_ID = 'ga-gtag'
@@ -133,7 +134,7 @@ function injectScript(id) {
   document.head.appendChild(script)
 }
 
-// Called on page load (unless opted out) and on "Turn analytics back on".
+// Called on page load (unless opted out) and on "Turn tracking back on".
 export function startAnalytics() {
   if (!isAnalyticsAvailable()) return false
   const id = config.measurementId
@@ -163,7 +164,7 @@ export function startAnalytics() {
   return true
 }
 
-// Called on "Opt out of analytics". gtag.js cannot be unloaded, so the
+// Called on "Opt out of tracking". gtag.js cannot be unloaded, so the
 // per-property kill switch and a consent update stop it for the rest of this
 // page view; later page views never load it.
 export function stopAnalytics() {
@@ -180,28 +181,10 @@ export function stopAnalytics() {
 // Expires every _ga* cookie for this host and each parent domain (GA sets
 // them on the registrable domain, e.g. .frontierdeploy.co).
 export function deleteGaCookies(doc = document, hostname = window.location.hostname) {
-  const names = doc.cookie
-    .split(';')
-    .map((pair) => pair.split('=')[0].trim())
-    .filter((name) => name.startsWith('_ga'))
-  if (names.length === 0) return []
-  const labels = hostname.split('.')
-  const domains = [null]
-  for (let i = 0; i < labels.length - 1; i += 1) {
-    const domain = labels.slice(i).join('.')
-    domains.push(domain, `.${domain}`)
-  }
-  for (const name of new Set(names)) {
-    for (const domain of domains) {
-      doc.cookie =
-        `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0; path=/` +
-        (domain ? `; domain=${domain}` : '')
-    }
-  }
-  return [...new Set(names)]
+  return deleteCookies((name) => name.startsWith('_ga'), doc, hostname)
 }
 
-// Page bootstrap (main.jsx, legalEntry.jsx), before the first render.
+// Page bootstrap (via lib/tracking.js), before the first render.
 export function initAnalytics() {
   if (!isAnalyticsAvailable()) return
   if (isOptedOut()) {
