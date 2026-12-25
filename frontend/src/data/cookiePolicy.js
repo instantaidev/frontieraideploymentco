@@ -25,7 +25,7 @@ export const cookiePolicySections = [
     id: 'c-summary',
     heading: 'In short',
     body: [
-      'frontierdeploy.co is the website of Frontier AI Deployment Company, a brand operated by Digiplug Technologies Private Limited, a company incorporated in India (CIN U74999GJ2020PTC114190, GSTIN 24AAHCD7977R1ZN) with its registered office at Bipin Villa, Nr. Dashaporwad Society, Opp. Namohari Appartment, Paldi, Ahmedabad, Gujarat, India - 380007, and an operating office in Bengaluru, Karnataka ("Digiplug Technologies", "we", "us" or "our"). This site uses cookies only for Google Analytics, which we use to count visits and see how the site is used. The Google Analytics cookies are set when you visit, and you can opt out at any time (see "How to opt out" below). The site uses no advertising or social-media tracking.',
+      'frontierdeploy.co is the website of Frontier AI Deployment Company ("we", "us" or "our"). This site uses cookies only for Google Analytics, which we use to count visits and see how the site is used. The Google Analytics cookies are set when you visit, and you can opt out at any time (see "How to opt out" below). The site uses no advertising or social-media tracking.',
     ],
   },
   {

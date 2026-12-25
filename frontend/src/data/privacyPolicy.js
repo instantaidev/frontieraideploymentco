@@ -18,7 +18,7 @@ export const privacyPolicySections = [
     id: 'p-who',
     heading: 'Who we are',
     body: [
-      'frontierdeploy.co is the website of Frontier AI Deployment Company, a brand operated by Digiplug Technologies Private Limited, a company incorporated in India (CIN U74999GJ2020PTC114190, GSTIN 24AAHCD7977R1ZN) with its registered office at Bipin Villa, Nr. Dashaporwad Society, Opp. Namohari Appartment, Paldi, Ahmedabad, Gujarat, India - 380007, and an operating office in Bengaluru, Karnataka ("Digiplug Technologies", "we", "us" or "our"). Digiplug Technologies decides how and why the personal information collected through this site is used and is responsible for it. This policy covers the details you send us through the contact form and the usage data collected by Google Analytics when you visit the site.',
+      'frontierdeploy.co is the website of Frontier AI Deployment Company ("we", "us" or "our"). We decide how and why the personal information collected through this site is used and are responsible for it. This policy covers the details you send us through the contact form and the usage data collected by Google Analytics when you visit the site.',
     ],
   },
   {

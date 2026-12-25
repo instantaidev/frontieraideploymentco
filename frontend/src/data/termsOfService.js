@@ -16,7 +16,7 @@ export const termsSections = [
     id: 't-acceptance',
     heading: 'Acceptance of these terms',
     body: [
-      'These terms apply to your use of frontierdeploy.co (the "site"). Frontier AI Deployment Company is a brand operated by Digiplug Technologies Private Limited, a company incorporated in India (CIN U74999GJ2020PTC114190, GSTIN 24AAHCD7977R1ZN) with its registered office at Bipin Villa, Nr. Dashaporwad Society, Opp. Namohari Appartment, Paldi, Ahmedabad, Gujarat, India - 380007, and an operating office in Bengaluru, Karnataka ("Digiplug Technologies", "we", "us" or "our"). References in these terms to Frontier AI Deployment Company mean Digiplug Technologies acting under that brand. By using the site you agree to them. If you do not agree, please do not use the site.',
+      'These terms apply to your use of frontierdeploy.co (the "site"), operated by Frontier AI Deployment Company ("we", "us" or "our"). By using the site you agree to them. If you do not agree, please do not use the site.',
       'Our Privacy Policy and Cookie Policy explain how we handle personal data and cookies on the site.',
     ],
   },
@@ -31,7 +31,7 @@ export const termsSections = [
     id: 't-ip',
     heading: 'Intellectual property',
     body: [
-      'The text, design, graphics and logos on the site belong to Digiplug Technologies or its licensors. "Frontier AI Deployment Company" and its logo are trademarks or brands of Digiplug Technologies. You may view and print pages for your own reference, but you may not copy, republish or use them commercially without our written permission.',
+      'The text, design, graphics and logos on the site belong to Frontier AI Deployment Company or its licensors. "Frontier AI Deployment Company" and its logo are our trademarks or brands. You may view and print pages for your own reference, but you may not copy, republish or use them commercially without our written permission.',
       'Names and trademarks of other organisations mentioned on the site belong to their respective owners.',
     ],
   },

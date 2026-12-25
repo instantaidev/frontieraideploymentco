@@ -1,8 +1,8 @@
 // /privacy, /terms and /cookies: published (no draft banner), page structure,
 // no unfinished clauses (no [bracketed] placeholders, no "counsel" notes), and
 // the Cookie / Privacy Policy describe analytics-on-load with an opt-out. All
-// three legal pages: the legal entity is Digiplug Technologies; Frontier AI
-// Deployment Company is only a brand it operates.
+// three legal pages name the operator only as Frontier AI Deployment Company,
+// with no company registration details.
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import TermsOfService from './TermsOfService.jsx'
@@ -11,7 +11,6 @@ import PrivacyPolicy from './PrivacyPolicy.jsx'
 import { company, cookiePolicy, privacyPolicy, termsOfService } from '../data/site.js'
 
 const BANNER = 'Draft for legal review — not yet in effect.'
-const ENTITY = 'Digiplug Technologies Private Limited, a company incorporated in India (CIN U74999GJ2020PTC114190, GSTIN 24AAHCD7977R1ZN) with its registered office at Bipin Villa, Nr. Dashaporwad Society, Opp. Namohari Appartment, Paldi, Ahmedabad, Gujarat, India - 380007, and an operating office in Bengaluru, Karnataka'
 
 const pages = [
   {
@@ -28,7 +27,7 @@ const pages = [
       'Changes to these terms',
       'Contact',
     ],
-    contains: [ENTITY, 'Questions about these terms: email agent@frontierdeploy.co.'],
+    contains: ['operated by Frontier AI Deployment Company ("we", "us" or "our").', 'Questions about these terms: email agent@frontierdeploy.co.'],
   },
   {
     name: 'Cookie Policy',
@@ -45,7 +44,7 @@ const pages = [
       'If this changes',
       'Contact',
     ],
-    contains: [ENTITY, 'Questions about this policy: email agent@frontierdeploy.co.'],
+    contains: ['the website of Frontier AI Deployment Company ("we", "us" or "our").', 'Questions about this policy: email agent@frontierdeploy.co.'],
   },
   {
     name: 'Privacy policy',
@@ -61,7 +60,7 @@ const pages = [
       'Your rights',
       'Contact',
     ],
-    contains: [ENTITY, 'Email agent@frontierdeploy.co with "Privacy" in the subject.'],
+    contains: ['the website of Frontier AI Deployment Company ("we", "us" or "our").', 'Email agent@frontierdeploy.co with "Privacy" in the subject.'],
   },
 ]
 
@@ -128,42 +127,48 @@ describe('Privacy Policy names Google Analytics as a processor, with an opt-out'
   })
 })
 
-describe('Legal entity: Digiplug Technologies operates the Frontier AI Deployment Company brand', () => {
+describe('Legal entity: the operator is named only as Frontier AI Deployment Company', () => {
   const firstMention = [
     {
       name: 'Terms of Service',
       Page: TermsOfService,
       sentences: [
-        `Frontier AI Deployment Company is a brand operated by ${ENTITY} ("Digiplug Technologies", "we", "us" or "our").`,
-        'References in these terms to Frontier AI Deployment Company mean Digiplug Technologies acting under that brand.',
-        'belong to Digiplug Technologies or its licensors.',
-        '"Frontier AI Deployment Company" and its logo are trademarks or brands of Digiplug Technologies.',
+        'These terms apply to your use of frontierdeploy.co (the "site"), operated by Frontier AI Deployment Company ("we", "us" or "our").',
+        'The text, design, graphics and logos on the site belong to Frontier AI Deployment Company or its licensors.',
+        '"Frontier AI Deployment Company" and its logo are our trademarks or brands.',
       ],
     },
     {
       name: 'Cookie Policy',
       Page: CookiePolicy,
       sentences: [
-        `frontierdeploy.co is the website of Frontier AI Deployment Company, a brand operated by ${ENTITY} ("Digiplug Technologies", "we", "us" or "our").`,
+        'frontierdeploy.co is the website of Frontier AI Deployment Company ("we", "us" or "our").',
       ],
     },
     {
       name: 'Privacy Policy',
       Page: PrivacyPolicy,
       sentences: [
-        `frontierdeploy.co is the website of Frontier AI Deployment Company, a brand operated by ${ENTITY} ("Digiplug Technologies", "we", "us" or "our").`,
-        'Digiplug Technologies decides how and why the personal information collected through this site is used and is responsible for it.',
+        'frontierdeploy.co is the website of Frontier AI Deployment Company ("we", "us" or "our").',
+        'We decide how and why the personal information collected through this site is used and are responsible for it.',
       ],
     },
   ]
 
-  it.each(firstMention)('$name names Digiplug Technologies as the operator', ({ Page, sentences }) => {
+  it.each(firstMention)('$name names Frontier AI Deployment Company as the operator', ({ Page, sentences }) => {
     render(<Page />)
     const text = document.body.textContent
     for (const s of sentences) expect(text).toContain(s)
-    expect(text).not.toContain('part of Digiplug Technologies')
     expect(text).not.toContain('[company type and registration number')
     expect(text).not.toContain('[registered address]')
-    expect(text).not.toMatch(/operated by Frontier AI Deployment Company/)
+  })
+
+  it.each(firstMention)('$name has no former entity name, registration numbers or registered address', ({ Page }) => {
+    render(<Page />)
+    const text = document.body.textContent
+    for (const banned of ['Digiplug', 'GSTIN', 'U74999', '24AAHCD', 'Paldi']) {
+      expect(text).not.toContain(banned)
+    }
+    expect(text).not.toMatch(/\bCIN\b/)
   })
 })
