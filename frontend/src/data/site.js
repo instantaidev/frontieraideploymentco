@@ -198,11 +198,9 @@ export const employers = [
   'Google',
   'Microsoft',
   'IBM',
-  'Jio',
-  'Honeywell',
-  'Fidelity Investments',
-  'Utopus Insights',
-  'Okta',
+  'AWS',
+  'xAI',
+  'Anthropic',
 ]
 
 // Section links are fragment-only so that on the homepage they stay

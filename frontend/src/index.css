@@ -799,7 +799,7 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   margin-bottom: 44px;
 }
 
-/* Nine employers: a fixed 3 x 3 so every row is full and no grey gap-colour
+/* Employers: a fixed 3-column grid so every row is full and no grey gap-colour
    cell shows through; drops to a single column on phones (see 480px query). */
 .employer-grid {
   display: grid;
@@ -808,6 +808,10 @@ textarea.input { min-height: 96px; resize: vertical; font-family: var(--font-bod
   background: var(--color-border);
   border: 1px solid var(--color-border);
 }
+
+/* A lone last name (e.g. 7 names in 3 columns) spans the row, so no grey gap
+   cells show beside it. */
+.employer:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
 
 .employer {
   min-width: 0;
